@@ -10,7 +10,12 @@ const whatsappService = require('./whatsappService');
 const {
   DEFAULT_PUPPETEER_ARGS,
   executeWithFrameRetry,
-  ensurePageHealthyAndReady
+  ensurePageHealthyAndReady,
+  withTimeout,
+  getSocketStateSafe,
+  isSessionLoggedOutOnPage,
+  ensureClientSocketReady,
+  isTransientSendError
 } = require('./puppeteerHelper');
 
 class InstanceService {
@@ -183,6 +188,8 @@ class InstanceService {
 
     const client = new Client({
       authTimeoutMs: 120000,
+      takeoverOnConflict: true,
+      takeoverTimeoutMs: 0,
       authStrategy: new LocalAuth({
         clientId: instanceId,
         dataPath: config.authDataPath
@@ -218,6 +225,12 @@ class InstanceService {
 
     client.on('qr', async (qr) => {
       if (state.lifecycleVersion !== currentVersion) return;
+      const wasConnected = state.status === 'CONNECTED' || state.status === 'AUTHENTICATING';
+      if (wasConnected) {
+        console.warn(`[InstanceService] [${instanceId}] QR screen appeared while connected -> logged out from phone.`);
+        this.stopInstanceWatchdog(state);
+        state.clientInfo = null;
+      }
       console.log(`[InstanceService] [${instanceId}] QR Code received.`);
       state.status = 'QR_READY';
       state.loadingPercent = 0;
@@ -231,7 +244,10 @@ class InstanceService {
       } catch (err) {
         console.error(`[InstanceService] [${instanceId}] QR Generation error:`, err);
       }
-      this.updateStoreRecord(instanceId, { status: state.status });
+      this.updateStoreRecord(instanceId, wasConnected
+        ? { status: state.status, phone: null, pushname: null }
+        : { status: state.status }
+      );
     });
 
     client.on('authenticated', () => {
@@ -288,11 +304,36 @@ class InstanceService {
 
       // Pre-warm LID and memoize patches
       whatsappService.primeContactLid(client, null).catch(() => {});
+      this.startInstanceWatchdog(instanceId);
+    });
+
+    client.on('change_state', (sockState) => {
+      if (state.lifecycleVersion !== currentVersion) return;
+      console.log(`[InstanceService] [${instanceId}] Socket state changed: ${sockState}`);
+      if (sockState === 'UNPAIRED' || sockState === 'UNPAIRED_IDLE' || sockState === 'SMB_TOS_BLOCK') {
+        this.markInstanceLoggedOut(instanceId, `Socket state: ${sockState}`);
+      } else if ((sockState === 'TIMEOUT' || sockState === 'CONFLICT') && state.status === 'CONNECTED') {
+        ensureClientSocketReady(client, { logPrefix: `[InstanceService][${instanceId}]` })
+          .then((res) => {
+            if (res.loggedOut) {
+              this.markInstanceLoggedOut(instanceId, `Socket check: ${res.state}`);
+            } else if (!res.ok && res.needsRestart) {
+              this.restartInstancePreservingSession(instanceId).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     });
 
     client.on('disconnected', (reason) => {
       if (state.lifecycleVersion !== currentVersion) return;
       console.warn(`[InstanceService] [${instanceId}] Disconnected:`, reason);
+      const isPhoneLogout = reason === 'LOGOUT' || reason === 'UNPAIRED' || reason === 'UNPAIRED_IDLE';
+      if (isPhoneLogout) {
+        this.markInstanceLoggedOut(instanceId, `Disconnected: ${reason}`);
+        return;
+      }
+      this.stopInstanceWatchdog(state);
       state.status = 'DISCONNECTED';
       state.clientInfo = null;
       state.loadingPercent = 0;
@@ -308,12 +349,148 @@ class InstanceService {
     client.on('auth_failure', (msg) => {
       if (state.lifecycleVersion !== currentVersion) return;
       console.error(`[InstanceService] [${instanceId}] Authentication failure:`, msg);
+      this.stopInstanceWatchdog(state);
       state.status = 'AUTH_FAILURE';
       state.loadingPercent = 0;
       state.qrCodeRaw = null;
       state.qrCodeDataUrl = null;
       this.updateStoreRecord(instanceId, { status: state.status });
     });
+  }
+
+  /**
+   * Marks an instance as logged out (e.g. manual logout from mobile phone) and clears stale phone metadata
+   */
+  markInstanceLoggedOut(instanceId, reason = 'LOGOUT') {
+    const state = this.instances.get(instanceId);
+    console.warn(`[InstanceService] [${instanceId}] Marking instance DISCONNECTED (${reason}).`);
+    if (state) {
+      this.stopInstanceWatchdog(state);
+      state.status = 'DISCONNECTED';
+      state.clientInfo = null;
+      if (state.client) {
+        try { state.client.info = null; } catch (_) {}
+      }
+      state.loadingPercent = 0;
+      state.qrCodeRaw = null;
+      state.qrCodeDataUrl = null;
+      state.lastDisconnectedAt = new Date().toISOString();
+    }
+    this.updateStoreRecord(instanceId, {
+      status: 'DISCONNECTED',
+      phone: null,
+      pushname: null,
+      lastDisconnectedAt: new Date().toISOString()
+    });
+  }
+
+  /**
+   * Periodic keep-alive & socket watchdog (every 30s) to detect mobile logout & heal stale sockets
+   */
+  startInstanceWatchdog(instanceId) {
+    const state = this.instances.get(instanceId);
+    if (!state) return;
+    this.stopInstanceWatchdog(state);
+
+    state.healthInterval = setInterval(async () => {
+      const cur = this.instances.get(instanceId);
+      if (!cur || cur !== state || cur.status !== 'CONNECTED' || !cur.client || cur.sessionRestartPromise) {
+        return;
+      }
+      try {
+        // 1. Detect if user manually logged out from their phone (page reverted to QR screen)
+        if (await isSessionLoggedOutOnPage(cur.client)) {
+          this.markInstanceLoggedOut(instanceId, 'Watchdog detected QR/logout screen');
+          return;
+        }
+
+        const sockState = await getSocketStateSafe(cur.client, 5000);
+        if (sockState === 'CONNECTED') {
+          await withTimeout(
+            cur.client.pupPage.evaluate(() => {
+              try {
+                window.require?.('WAWebPresenceChatAction')?.sendPresenceAvailable?.();
+              } catch (_) {}
+              return true;
+            }),
+            4000,
+            'keepAlivePing'
+          ).catch(() => {});
+          return;
+        }
+
+        console.warn(`[InstanceService] [${instanceId}] [Watchdog] Session stale (Socket.state=${sockState}). Healing...`);
+        const res = await ensureClientSocketReady(cur.client, { logPrefix: `[InstanceService][${instanceId}][Watchdog]` });
+        if (res.loggedOut) {
+          this.markInstanceLoggedOut(instanceId, `Watchdog socket=${res.state}`);
+        } else if (!res.ok && res.needsRestart) {
+          await this.restartInstancePreservingSession(instanceId);
+        }
+      } catch (err) {
+        console.warn(`[InstanceService] [${instanceId}] [Watchdog] Health check error:`, err.message);
+      }
+    }, 30000);
+
+    if (typeof state.healthInterval.unref === 'function') {
+      state.healthInterval.unref();
+    }
+  }
+
+  stopInstanceWatchdog(state) {
+    if (state && state.healthInterval) {
+      clearInterval(state.healthInterval);
+      state.healthInterval = null;
+    }
+  }
+
+  /**
+   * Soft-restart an instance client using its saved LocalAuth session (NO logout, NO QR rescan)
+   */
+  async restartInstancePreservingSession(instanceId) {
+    const state = this.instances.get(instanceId);
+    if (state && state.sessionRestartPromise) {
+      return state.sessionRestartPromise;
+    }
+
+    const record = this.getInstanceRecord(instanceId);
+    if (!record) return false;
+
+    const restartWork = (async () => {
+      console.warn(`[InstanceService] [${instanceId}] Soft-restarting client while preserving LocalAuth session...`);
+      if (state) {
+        this.stopInstanceWatchdog(state);
+        state.lifecycleVersion = Date.now();
+        if (state.client) {
+          await withTimeout(state.client.destroy(), 6000, 'destroyStaleInstance').catch(() => {});
+        }
+        state.client = null;
+        state.status = 'DISCONNECTED';
+        state.initPromise = null;
+      }
+
+      this.cleanOrphanedBrowser(instanceId);
+      const nextState = await this.startClient(record.id, record.name, record.accessToken, record.createdAt);
+
+      for (let i = 0; i < 30; i++) {
+        if (nextState.status === 'CONNECTED') {
+          console.log(`[InstanceService] [${instanceId}] Soft-restart succeeded! Instance is CONNECTED again.`);
+          return true;
+        }
+        if (nextState.status === 'QR_READY' || nextState.status === 'AUTH_FAILURE') {
+          return false;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      return nextState.status === 'CONNECTED';
+    })();
+
+    if (state) {
+      state.sessionRestartPromise = restartWork.finally(() => {
+        if (state) state.sessionRestartPromise = null;
+      });
+      return state.sessionRestartPromise;
+    }
+    return restartWork;
   }
 
   /**
@@ -329,21 +506,38 @@ class InstanceService {
 
     try {
       const client = state.client;
+
+      // 0. If page is showing QR/logout screen, immediately mark logged out & never flip to CONNECTED
+      if (await isSessionLoggedOutOnPage(client)) {
+        if (state.status !== 'QR_READY') {
+          this.markInstanceLoggedOut(instanceId, 'syncConnectionState detected QR/logout screen');
+        }
+        return false;
+      }
+
       let isConnected = false;
 
-      // 1. Check socket state
-      try {
-        const socketState = await client.getState();
-        if (socketState === 'CONNECTED') isConnected = true;
-      } catch (_) {}
+      // 1. Check live socket state (authoritative source)
+      const socketState = await getSocketStateSafe(client, 4000);
+      if (socketState === 'UNPAIRED' || socketState === 'UNPAIRED_IDLE' || socketState === 'SMB_TOS_BLOCK') {
+        this.markInstanceLoggedOut(instanceId, `syncConnectionState socket=${socketState}`);
+        return false;
+      }
+      if (socketState === 'CONNECTED') {
+        isConnected = true;
+      }
 
-      // 2. Check client.info
+      // If socket is NOT CONNECTED, never falsely restore CONNECTED from stale cached client.info
+      if (!isConnected) {
+        return false;
+      }
+
+      // 2. Read client.info (or inspect page if client.info is not populated yet)
       let info = client.info;
       let phone = info?.wid ? (info.wid.user || String(info.wid).replace(/\D/g, '')) : null;
       let pushname = info?.pushname || null;
       let platform = info?.platform || 'WhatsApp Web';
 
-      // 3. If phone is missing or client.info is empty, inspect page directly
       if ((!phone || phone === 'Unknown') && client.pupPage) {
         try {
           const evalData = await client.pupPage.evaluate(() => {
@@ -363,12 +557,11 @@ class InstanceService {
           if (evalData?.me) {
             phone = evalData.me.replace(/\D/g, '');
             pushname = evalData.name || pushname;
-            isConnected = true;
           }
         } catch (_) {}
       }
 
-      if (isConnected || (phone && phone.length >= 7) || (state.status === 'AUTHENTICATING' && info?.wid)) {
+      if (isConnected) {
         state.status = 'CONNECTED';
         state.qrCodeRaw = null;
         state.qrCodeDataUrl = null;
@@ -676,27 +869,28 @@ class InstanceService {
       }
     }
 
+    if (state.sessionRestartPromise) {
+      await state.sessionRestartPromise.catch(() => {});
+      state = this.instances.get(instanceId) || state;
+    }
+
     if (state.status !== 'CONNECTED' || !state.client) {
       throw new Error(`WhatsApp instance '${state.name || instanceId}' is not connected. Current status: ${state.status}`);
     }
 
-    if (state.client.pupBrowser && typeof state.client.pupBrowser.isConnected === 'function' && !state.client.pupBrowser.isConnected()) {
-      state.status = 'DISCONNECTED';
-      this.updateStoreRecord(instanceId, { status: 'DISCONNECTED' });
-      throw new Error(`WhatsApp instance '${state.name || instanceId}' browser disconnected or crashed.`);
+    // Verify socket is genuinely CONNECTED (not stuck in TIMEOUT/OPENING/CONFLICT) & soft-recover if stale
+    const socketCheck = await ensureClientSocketReady(state.client, { logPrefix: `[InstanceService][${instanceId}]` });
+    if (socketCheck.loggedOut) {
+      this.markInstanceLoggedOut(instanceId, `Send check socket=${socketCheck.state}`);
+      throw new Error(`WhatsApp instance '${state.name || instanceId}' was logged out from phone. Please scan QR code again.`);
     }
-    if (state.client.pupPage && state.client.pupPage.isClosed()) {
-      state.status = 'DISCONNECTED';
-      this.updateStoreRecord(instanceId, { status: 'DISCONNECTED' });
-      throw new Error(`WhatsApp instance '${state.name || instanceId}' page was closed.`);
-    }
-
-    // Stabilize page and frame context before message dispatch
-    try {
-      if (state.client) {
-        await ensurePageHealthyAndReady(state.client);
+    if (!socketCheck.ok && socketCheck.needsRestart) {
+      const restarted = await this.restartInstancePreservingSession(instanceId);
+      state = this.instances.get(instanceId) || state;
+      if (!restarted || state.status !== 'CONNECTED' || !state.client) {
+        throw new Error(`WhatsApp instance '${state.name || instanceId}' could not auto-recover (socket=${socketCheck.state}).`);
       }
-    } catch (_) {}
+    }
 
     if (!recipientPhone || !recipientPhone.toString().trim()) {
       throw new Error('Recipient phone number is required.');
@@ -801,10 +995,17 @@ class InstanceService {
       }
     }
 
-    // Helper to send content with LID & standard chatId recovery and detached frame resilience
+    // Helper to send content with LID & standard chatId recovery and detached frame / stale socket resilience
     const sendToTarget = async (content, options = null) => {
-      const hasOpts = options && Object.keys(options).length > 0;
-      const doSend = (to) => (hasOpts ? state.client.sendMessage(to, content, options) : state.client.sendMessage(to, content));
+      const sendOpts = { ...(options || {}), sendSeen: false };
+      const doSend = (to) => {
+        const curClient = (this.instances.get(instanceId) || state).client;
+        return withTimeout(
+          curClient.sendMessage(to, content, sendOpts),
+          45000,
+          'WhatsApp sendMessage'
+        );
+      };
 
       try {
         return await executeWithFrameRetry(
@@ -814,6 +1015,24 @@ class InstanceService {
         );
       } catch (sendErr) {
         console.warn(`[InstanceService] [${instanceId}] Send to ${targetJid} failed (${sendErr.message}). Attempting recovery...`);
+
+        // If transient socket/timeout/page error occurred, heal socket (or soft-restart session) and retry once
+        if (isTransientSendError(sendErr)) {
+          try {
+            const curState = this.instances.get(instanceId) || state;
+            const rec = await ensureClientSocketReady(curState.client, { logPrefix: `[InstanceService][${instanceId}][SendRecovery]` });
+            let canRetry = rec.ok;
+            if (!rec.ok && rec.needsRestart) {
+              canRetry = await this.restartInstancePreservingSession(instanceId);
+            }
+            const refreshed = this.instances.get(instanceId) || state;
+            if (canRetry && refreshed.client) {
+              return await doSend(targetJid);
+            }
+          } catch (recoveryErr) {
+            console.warn(`[InstanceService] [${instanceId}] Socket/session recovery retry failed:`, recoveryErr.message);
+          }
+        }
 
         // If "No LID for user" occurs, attempt to force contact & chat store sync
         if (sendErr.message && sendErr.message.includes('No LID for user') && state.client && state.client.pupPage) {
@@ -927,6 +1146,7 @@ class InstanceService {
   async resetInstanceSession(instanceId) {
     const state = this.instances.get(instanceId);
     if (state) {
+      this.stopInstanceWatchdog(state);
       state.lifecycleVersion = Date.now();
       state.status = 'INITIALIZING';
       state.qrCodeRaw = null;
@@ -1004,6 +1224,7 @@ class InstanceService {
   async destroyAll() {
     console.log('[InstanceService] Terminating all active WhatsApp instances...');
     for (const [id, state] of this.instances.entries()) {
+      this.stopInstanceWatchdog(state);
       if (state.client) {
         try {
           await state.client.destroy();

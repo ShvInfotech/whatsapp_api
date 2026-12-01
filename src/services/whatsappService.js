@@ -7,7 +7,12 @@ const { buildMessageMedia } = require('./mediaService');
 const {
   DEFAULT_PUPPETEER_ARGS,
   executeWithFrameRetry,
-  ensurePageHealthyAndReady
+  ensurePageHealthyAndReady,
+  withTimeout,
+  getSocketStateSafe,
+  isSessionLoggedOutOnPage,
+  ensureClientSocketReady,
+  isTransientSendError
 } = require('./puppeteerHelper');
 
 class WhatsAppService {
@@ -23,6 +28,8 @@ class WhatsAppService {
     this.initializationPromise = null;
     this.lifecycleVersion = 0;
     this.sessionId = config.sessionId;
+    this.healthInterval = null;
+    this.sessionRestartPromise = null;
   }
 
   /**
@@ -64,6 +71,8 @@ class WhatsAppService {
 
     const client = new Client({
       authTimeoutMs: 120000,
+      takeoverOnConflict: true,
+      takeoverTimeoutMs: 0,
       authStrategy: new LocalAuth({
         clientId: this.sessionId,
         dataPath: config.authDataPath
@@ -133,9 +142,14 @@ class WhatsAppService {
    * Bind WhatsApp Client lifecycle events
    */
   registerEvents(client, version) {
-    // Fired when a QR code is generated for initial authentication
+    // Fired when a QR code is generated for initial authentication (or after mobile logout)
     client.on('qr', async (qr) => {
       if (version !== this.lifecycleVersion || this.client !== client) return;
+      if (this.status === 'CONNECTED' || this.status === 'AUTHENTICATING') {
+        console.warn('[WhatsAppService] QR screen appeared while connected -> session was logged out from phone.');
+        this.clientInfo = null;
+        this.stopHealthWatchdog();
+      }
       this.status = 'QR_READY';
       this.qrCodeRaw = qr;
       try {
@@ -196,8 +210,33 @@ class WhatsAppService {
         platform: client.info?.platform || 'Unknown'
       };
       console.log(`[WhatsAppService] WhatsApp Client is READY! Logged in as: ${this.clientInfo.pushname} (${this.clientInfo.phone})`);
+      this.startHealthWatchdog();
       // Pre-warm LID and memoize patches
       this.primeContactLid(client, null).catch(() => {});
+    });
+
+    // Monitor WhatsApp Web socket state transitions (TIMEOUT, CONFLICT, OPENING, etc.)
+    client.on('change_state', (state) => {
+      if (version !== this.lifecycleVersion || this.client !== client) return;
+      console.log(`[WhatsAppService] Socket state changed: ${state}`);
+      if (state === 'UNPAIRED' || state === 'UNPAIRED_IDLE' || state === 'SMB_TOS_BLOCK') {
+        this.status = 'DISCONNECTED';
+        this.clientInfo = null;
+        this.lastDisconnectedAt = new Date().toISOString();
+        this.stopHealthWatchdog();
+      } else if ((state === 'TIMEOUT' || state === 'CONFLICT') && this.status === 'CONNECTED') {
+        ensureClientSocketReady(client, { logPrefix: '[WhatsAppService]' })
+          .then((res) => {
+            if (res.loggedOut) {
+              this.status = 'DISCONNECTED';
+              this.clientInfo = null;
+              this.stopHealthWatchdog();
+            } else if (!res.ok && res.needsRestart) {
+              this.restartClientPreservingSession().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     });
 
     // Fired when client gets disconnected
@@ -206,9 +245,123 @@ class WhatsAppService {
       this.status = 'DISCONNECTED';
       this.lastDisconnectedAt = new Date().toISOString();
       this.clientInfo = null;
+      try { client.info = null; } catch (_) {}
       this.loadingPercent = 0;
+      this.stopHealthWatchdog();
       console.warn('[WhatsAppService] Client was disconnected. Reason:', reason);
     });
+  }
+
+  /**
+   * Periodic keep-alive & socket watchdog (every 30s) to detect mobile logout & heal stale sockets
+   */
+  startHealthWatchdog() {
+    this.stopHealthWatchdog();
+    this.healthInterval = setInterval(async () => {
+      if (this.status !== 'CONNECTED' || !this.client || this.resetPromise || this.sessionRestartPromise) {
+        return;
+      }
+      try {
+        // 1. Detect if user manually logged out from their phone (page reverted to QR screen)
+        if (await isSessionLoggedOutOnPage(this.client)) {
+          console.warn('[WhatsAppService] [Watchdog] Detected manual logout / QR screen on WhatsApp Web. Marking DISCONNECTED.');
+          this.status = 'DISCONNECTED';
+          this.clientInfo = null;
+          this.lastDisconnectedAt = new Date().toISOString();
+          this.stopHealthWatchdog();
+          return;
+        }
+
+        const sockState = await getSocketStateSafe(this.client, 5000);
+        if (sockState === 'CONNECTED') {
+          // Lightweight presence/eval ping to prevent Chrome/WebSocket idle sleep
+          await withTimeout(
+            this.client.pupPage.evaluate(() => {
+              try {
+                window.require?.('WAWebPresenceChatAction')?.sendPresenceAvailable?.();
+              } catch (_) {}
+              return true;
+            }),
+            4000,
+            'keepAlivePing'
+          ).catch(() => {});
+          return;
+        }
+
+        console.warn(`[WhatsAppService] [Watchdog] Session looks stale (Socket.state=${sockState}). Healing...`);
+        const res = await ensureClientSocketReady(this.client, { logPrefix: '[WhatsAppService][Watchdog]' });
+        if (res.loggedOut) {
+          this.status = 'DISCONNECTED';
+          this.clientInfo = null;
+          this.lastDisconnectedAt = new Date().toISOString();
+          this.stopHealthWatchdog();
+        } else if (!res.ok && res.needsRestart) {
+          await this.restartClientPreservingSession();
+        }
+      } catch (err) {
+        console.warn('[WhatsAppService] [Watchdog] Health check error:', err.message);
+      }
+    }, 30000);
+    if (typeof this.healthInterval.unref === 'function') {
+      this.healthInterval.unref();
+    }
+  }
+
+  stopHealthWatchdog() {
+    if (this.healthInterval) {
+      clearInterval(this.healthInterval);
+      this.healthInterval = null;
+    }
+  }
+
+  /**
+   * Restarts Puppeteer + WhatsApp client using saved LocalAuth session (NO logout, NO QR rescan)
+   */
+  async restartClientPreservingSession() {
+    if (this.sessionRestartPromise) {
+      return this.sessionRestartPromise;
+    }
+
+    this.sessionRestartPromise = (async () => {
+      console.warn('[WhatsAppService] Soft-restarting client while preserving LocalAuth session...');
+      this.stopHealthWatchdog();
+      this.lifecycleVersion += 1;
+      const oldClient = this.client;
+      const oldPid = oldClient?.pupBrowser?.process()?.pid || this.browserPid;
+      this.client = null;
+      this.initializationPromise = null;
+
+      if (oldClient) {
+        try {
+          await withTimeout(oldClient.destroy(), 6000, 'destroyStaleClient').catch(() => {});
+        } catch (_) {}
+      }
+      if (oldPid) {
+        this.killProcessTree(oldPid);
+      }
+
+      this.status = 'INITIALIZING';
+      this.initialize().catch((err) => {
+        console.error('[WhatsAppService] Soft-restart initialize error:', err.message);
+      });
+
+      // Wait up to 30s for restored session to become CONNECTED
+      for (let i = 0; i < 30; i++) {
+        if (this.status === 'CONNECTED') {
+          console.log('[WhatsAppService] Soft-restart succeeded! Session is CONNECTED again.');
+          return true;
+        }
+        if (this.status === 'QR_READY' || this.status === 'AUTH_FAILURE') {
+          return false;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      return this.status === 'CONNECTED';
+    })().finally(() => {
+      this.sessionRestartPromise = null;
+    });
+
+    return this.sessionRestartPromise;
   }
 
   /**
@@ -221,11 +374,27 @@ class WhatsAppService {
     }
 
     try {
-      let isConnected = false;
-      try {
-        const socketState = await this.client.getState();
-        if (socketState === 'CONNECTED') isConnected = true;
-      } catch (_) {}
+      if (await isSessionLoggedOutOnPage(this.client)) {
+        if (this.status !== 'QR_READY') {
+          this.status = 'DISCONNECTED';
+          this.clientInfo = null;
+          try { this.client.info = null; } catch (_) {}
+          this.stopHealthWatchdog();
+        }
+        return false;
+      }
+
+      const socketState = await getSocketStateSafe(this.client, 4000);
+      if (socketState === 'UNPAIRED' || socketState === 'UNPAIRED_IDLE' || socketState === 'SMB_TOS_BLOCK') {
+        this.status = 'DISCONNECTED';
+        this.clientInfo = null;
+        try { this.client.info = null; } catch (_) {}
+        this.stopHealthWatchdog();
+        return false;
+      }
+      if (socketState !== 'CONNECTED') {
+        return false;
+      }
 
       let info = this.client.info;
       let phone = info?.wid ? (info.wid.user || String(info.wid).replace(/\D/g, '')) : null;
@@ -251,24 +420,21 @@ class WhatsAppService {
           if (evalData?.me) {
             phone = evalData.me.replace(/\D/g, '');
             pushname = evalData.name || pushname;
-            isConnected = true;
           }
         } catch (_) {}
       }
 
-      if (isConnected || (phone && phone.length >= 7) || (this.status === 'AUTHENTICATING' && info?.wid)) {
-        this.status = 'CONNECTED';
-        this.qrCodeRaw = null;
-        this.qrCodeDataUrl = null;
-        this.lastConnectedAt = this.lastConnectedAt || new Date().toISOString();
-        this.clientInfo = {
-          pushname: pushname || this.clientInfo?.pushname || 'Safe Vault User',
-          phone: phone || this.clientInfo?.phone || 'Connected',
-          platform: platform
-        };
-        console.log(`[WhatsAppService] Proactively detected connected state! Logged in as: ${this.clientInfo.pushname} (${this.clientInfo.phone})`);
-        return true;
-      }
+      this.status = 'CONNECTED';
+      this.qrCodeRaw = null;
+      this.qrCodeDataUrl = null;
+      this.lastConnectedAt = this.lastConnectedAt || new Date().toISOString();
+      this.clientInfo = {
+        pushname: pushname || this.clientInfo?.pushname || 'Safe Vault User',
+        phone: phone || this.clientInfo?.phone || 'Connected',
+        platform: platform
+      };
+      console.log(`[WhatsAppService] Proactively detected connected state! Logged in as: ${this.clientInfo.pushname} (${this.clientInfo.phone})`);
+      return true;
     } catch (err) {
       console.warn('[WhatsAppService] syncConnectionState warning:', err.message);
     }
@@ -588,17 +754,26 @@ class WhatsAppService {
   }
 
   async sendMessage(phoneNumber, message, mediaOptions = null) {
+    if (this.sessionRestartPromise) {
+      await this.sessionRestartPromise.catch(() => {});
+    }
+
     if (this.status !== 'CONNECTED' || !this.client) {
       throw new Error(`WhatsApp client is not ready. Current status: ${this.status}. Please scan QR code first.`);
     }
 
-    if (this.client.pupBrowser && typeof this.client.pupBrowser.isConnected === 'function' && !this.client.pupBrowser.isConnected()) {
+    // Verify socket is genuinely CONNECTED (not stuck in TIMEOUT/OPENING/CONFLICT) & soft-recover if stale
+    const socketCheck = await ensureClientSocketReady(this.client, { logPrefix: '[WhatsAppService]' });
+    if (socketCheck.loggedOut) {
       this.status = 'DISCONNECTED';
-      throw new Error('WhatsApp browser instance disconnected or crashed. Please wait a moment or restart session.');
+      this.stopHealthWatchdog();
+      throw new Error('WhatsApp session was logged out from your phone. Please scan QR code again.');
     }
-    if (this.client.pupPage && this.client.pupPage.isClosed()) {
-      this.status = 'DISCONNECTED';
-      throw new Error('WhatsApp browser page was closed.');
+    if (!socketCheck.ok && socketCheck.needsRestart) {
+      const restarted = await this.restartClientPreservingSession();
+      if (!restarted || this.status !== 'CONNECTED' || !this.client) {
+        throw new Error(`WhatsApp session could not auto-recover (socket=${socketCheck.state}). Please check connection or re-scan QR.`);
+      }
     }
 
     const hasMedia = !!mediaOptions;
@@ -695,10 +870,14 @@ class WhatsAppService {
       }
     }
 
-    // Helper to send content with LID & standard jid recovery and detached frame resilience
+    // Helper to send content with LID & standard jid recovery and detached frame / stale socket resilience
     const sendToTarget = async (content, options = null) => {
-      const hasOpts = options && Object.keys(options).length > 0;
-      const doSend = (to) => (hasOpts ? this.client.sendMessage(to, content, options) : this.client.sendMessage(to, content));
+      const sendOpts = { ...(options || {}), sendSeen: false };
+      const doSend = (to) => withTimeout(
+        this.client.sendMessage(to, content, sendOpts),
+        45000,
+        'WhatsApp sendMessage'
+      );
 
       try {
         return await executeWithFrameRetry(
@@ -708,6 +887,22 @@ class WhatsAppService {
         );
       } catch (sendErr) {
         console.warn(`[WhatsAppService] Send to ${targetJid} failed (${sendErr.message}). Attempting recovery...`);
+
+        // If transient socket/timeout/page error occurred, heal socket (or soft-restart session) and retry once
+        if (isTransientSendError(sendErr)) {
+          try {
+            const rec = await ensureClientSocketReady(this.client, { logPrefix: '[WhatsAppService][SendRecovery]' });
+            let canRetry = rec.ok;
+            if (!rec.ok && rec.needsRestart) {
+              canRetry = await this.restartClientPreservingSession();
+            }
+            if (canRetry && this.client) {
+              return await doSend(targetJid);
+            }
+          } catch (recoveryErr) {
+            console.warn('[WhatsAppService] Socket/session recovery retry failed:', recoveryErr.message);
+          }
+        }
 
         // If "No LID for user" occurs, attempt to force contact & chat store sync
         if (sendErr.message && sendErr.message.includes('No LID for user') && this.client && this.client.pupPage) {
@@ -1033,6 +1228,7 @@ class WhatsAppService {
    * Graceful shutdown of WhatsApp client and Puppeteer browser
    */
   async destroy() {
+    this.stopHealthWatchdog();
     if (this.client) {
       console.log('[WhatsAppService] Destroying client and closing Puppeteer browser...');
       try {
