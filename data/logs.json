@@ -1,68 +1,68 @@
 [
   {
-    "id": "log_182425a9d283",
+    "id": "log_144ee19bc724",
     "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "1A9CB56E52237",
+    "instanceId": "83B914FA29763",
     "recipient": "919714920969",
     "type": "single",
-    "preview": "Great news! 🛍️ Your order has been processed and is on its way. Track your package anytim...",
+    "preview": "Hi 919714920969, you left {{item_name}} in your shopping cart! Complete your order now and...",
     "status": "sent",
     "error": null,
-    "timestamp": "2026-12-01T05:16:26.363Z"
+    "timestamp": "2026-12-01T10:51:46.675Z"
   },
   {
-    "id": "log_fc3e2928c9ae",
+    "id": "log_dce9b6469815",
     "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "1A9CB56E52237",
+    "instanceId": "83B914FA29763",
     "recipient": "919714920969",
     "type": "single",
-    "preview": "Dear Customer, this is a friendly reminder that your payment is due. Please review your ac...",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
     "status": "sent",
     "error": null,
-    "timestamp": "2026-12-01T05:16:20.803Z"
+    "timestamp": "2026-12-01T10:51:16.040Z"
   },
   {
-    "id": "log_a28d4b8f5d94",
+    "id": "log_cabbad2f33aa",
     "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "1A9CB56E52237",
+    "instanceId": "83B914FA29763",
     "recipient": "919714920969",
     "type": "single",
-    "preview": "Dear Customer, this is a friendly reminder that your payment is due. Please review your ac...",
-    "status": "failed",
-    "error": "WhatsApp instance 'Darshik Shekhada's WhatsApp' was logged out from phone. Please scan QR code again.",
-    "timestamp": "2026-12-01T05:10:02.323Z"
-  },
-  {
-    "id": "log_49e0e9f43d11",
-    "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "1A9CB56E52237",
-    "recipient": "919714920969",
-    "type": "single",
-    "preview": "Dear Customer, this is a friendly reminder that your payment is due. Please review your ac...",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
     "status": "sent",
     "error": null,
-    "timestamp": "2026-12-01T05:08:38.766Z"
+    "timestamp": "2026-12-01T10:44:04.211Z"
   },
   {
-    "id": "log_9e7b6a635403",
+    "id": "log_343e4f13c7f1",
     "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "E75A5D296C3DE",
+    "instanceId": "83B914FA29763",
     "recipient": "919714920969",
     "type": "single",
-    "preview": "Dear Customer, this is a friendly reminder that your payment is due. Please review your ac...",
-    "status": "failed",
-    "error": "WhatsApp instance 'Darshik Shekhada's WhatsApp' was logged out from phone. Please scan QR code again.",
-    "timestamp": "2026-12-01T05:00:43.961Z"
-  },
-  {
-    "id": "log_e3c346d1ced3",
-    "userId": "6ab11fb4efa3c9a73a9013a1",
-    "instanceId": "E75A5D296C3DE",
-    "recipient": "919714920969",
-    "type": "single",
-    "preview": "gfggfg",
+    "preview": "hhhh",
     "status": "sent",
     "error": null,
-    "timestamp": "2026-12-01T04:59:29.248Z"
+    "timestamp": "2026-12-01T09:38:18.578Z"
+  },
+  {
+    "id": "log_9ff2d4dde83e",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T09:25:19.112Z"
+  },
+  {
+    "id": "log_ffc999c9a351",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T09:18:42.666Z"
   }
 ]

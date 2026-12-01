@@ -4,6 +4,7 @@ node_modules/
 # WhatsApp Web session persistence & cache
 .wwebjs_auth/
 .wwebjs_cache/
+data/
 
 # Environment variables & instances
 .env
@@ -19,3 +20,4 @@ yarn-error.log*
 # System Files
 .DS_Store
 Thumbs.db
+

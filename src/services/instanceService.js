@@ -823,6 +823,59 @@ class InstanceService {
   }
 
   /**
+   * Request an 8-digit WhatsApp pairing code for phone number linking
+   */
+  async requestPairingCode(instanceId, phoneNumber) {
+    const cleanPhone = String(phoneNumber || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+      throw new Error('Please enter a valid WhatsApp phone number with country code (digits only, e.g. 919876543210).');
+    }
+
+    let state = this.instances.get(instanceId);
+    if (!state) {
+      const record = this.getInstanceRecord(instanceId);
+      if (!record) {
+        throw new Error('WhatsApp instance not found.');
+      }
+      state = await this.startClient(record.id, record.name, record.accessToken, record.createdAt);
+    }
+
+    if (state.status === 'CONNECTED') {
+      throw new Error('WhatsApp is already connected for this instance.');
+    }
+
+    if (state.initPromise) {
+      await state.initPromise.catch(() => {});
+    }
+
+    if (!state.client || !state.client.pupPage) {
+      throw new Error('WhatsApp client is still initializing. Please wait a few seconds and try again.');
+    }
+
+    const timeoutMs = 30000;
+    const pairingPromise = state.client.requestPairingCode(cleanPhone, true);
+    const timeoutPromise = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Timed out waiting for WhatsApp pairing code. Please refresh QR and try again.')), timeoutMs);
+    });
+
+    const code = await Promise.race([pairingPromise, timeoutPromise]);
+    const rawCode = String(code || '').trim().toUpperCase();
+    if (!rawCode) {
+      throw new Error('WhatsApp did not return a pairing code. Please try again.');
+    }
+
+    const formattedCode = rawCode.length === 8
+      ? `${rawCode.slice(0, 4)}-${rawCode.slice(4)}`
+      : rawCode;
+
+    return {
+      code: rawCode,
+      formattedCode,
+      phoneNumber: cleanPhone
+    };
+  }
+
+  /**
    * Send WhatsApp message from a specific instance
    */
   async sendMessage(instanceId, recipientPhone, message, mediaOptions = null) {

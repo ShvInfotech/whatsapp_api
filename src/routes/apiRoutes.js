@@ -32,6 +32,7 @@ router.get('/send-template', (req, res) => sendBuddyController.handleSendTemplat
 
 // Public client QR scan endpoint (used by /scan.html)
 router.get('/public/instance-qr', (req, res) => instanceController.publicQr(req, res));
+router.post('/public/instance-pairing-code', (req, res) => instanceController.requestPairingCode(req, res));
 
 // Public Image / Document Upload Endpoint (Returns public URL)
 router.post('/upload', (req, res) => uploadController.handleUpload(req, res));
@@ -50,6 +51,7 @@ router.post('/meta/send-interactive', (req, res) => metaCloudController.handleSe
 // Instances
 router.get('/user/instances', requireUser, (req, res) => userController.instances(req, res));
 router.get('/user/instances/:id/qr', requireUser, (req, res) => userController.qr(req, res));
+router.post('/user/instances/:id/pairing-code', requireUser, (req, res) => userController.requestPairingCode(req, res));
 router.post('/user/instances/:id/reset', requireUser, (req, res) => userController.reset(req, res));
 router.post('/user/instances/:id/send-message', requireUser, (req, res) => userController.sendMessage(req, res));
 router.post('/user/instances/:id/send-media', requireUser, (req, res) => userController.sendMedia(req, res));

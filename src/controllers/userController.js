@@ -320,6 +320,19 @@ class UserController {
     }
   }
 
+  async requestPairingCode(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+      const rawPhone = (req.body.phoneNumber || req.body.phone || req.body.number || '').toString().trim();
+      const result = await instanceService.requestPairingCode(req.params.id, rawPhone);
+      return res.json({ success: true, data: result });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message || 'Could not generate pairing code.' });
+    }
+  }
+
   async reset(req, res) {
     try {
       if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {

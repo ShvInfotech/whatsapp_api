@@ -486,12 +486,114 @@ document.getElementById('connectScreenLogout')?.addEventListener('click', async 
   location.reload();
 });
 
+// Pairing Mode Tabs (QR Code vs Direct Phone Pairing Code)
+const btnModeQr = document.getElementById('btnModeQr');
+const btnModePhone = document.getElementById('btnModePhone');
+const connectQrGrid = document.getElementById('connectQrGrid');
+const connectPhonePanel = document.getElementById('connectPhonePanel');
+
+btnModeQr?.addEventListener('click', () => {
+  btnModeQr.classList.add('active');
+  btnModePhone?.classList.remove('active');
+  connectQrGrid?.classList.remove('hidden');
+  connectPhonePanel?.classList.add('hidden');
+});
+
+btnModePhone?.addEventListener('click', () => {
+  btnModePhone.classList.add('active');
+  btnModeQr?.classList.remove('active');
+  connectQrGrid?.classList.add('hidden');
+  connectPhonePanel?.classList.remove('hidden');
+  // Auto-populate user's phone if known
+  const phoneInput = document.getElementById('inputPairingPhone');
+  if (phoneInput && !phoneInput.value && currentUser?.phone) {
+    phoneInput.value = currentUser.phone;
+  }
+});
+
+document.getElementById('btnJumpToPhonePairing')?.addEventListener('click', () => {
+  btnModePhone?.click();
+});
+
 document.getElementById('btnRefreshConnectQr')?.addEventListener('click', () => {
   if (connectQrLoader) connectQrLoader.classList.remove('hidden');
   if (connectQrImage) connectQrImage.classList.add('hidden');
   if (connectQrLoaderText) connectQrLoaderText.textContent = 'Refreshing QR Code...';
   refreshQr();
   showToast('Refreshing QR Code...');
+});
+
+document.getElementById('btnTriggerResetClean')?.addEventListener('click', async () => {
+  if (!myInstance) return;
+  if (!confirm('This will wipe any stale pairing session and generate a 100% clean QR code. Continue?')) return;
+  showToast('Resetting session cache...');
+  if (connectQrLoader) connectQrLoader.classList.remove('hidden');
+  if (connectQrImage) connectQrImage.classList.add('hidden');
+  if (connectQrLoaderText) connectQrLoaderText.textContent = 'Purging stale session & launching clean browser...';
+  try {
+    await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/reset`, { method: 'POST' });
+    showToast('Clean session ready. Please scan or enter pairing code.');
+    refreshQr();
+  } catch (err) {
+    showToast('Reset failed: ' + err.message, 'error');
+  }
+});
+
+// Phone Pairing Code Submission Handler
+document.getElementById('btnSubmitPairingCode')?.addEventListener('click', async () => {
+  if (!myInstance) return;
+  const phoneInput = document.getElementById('inputPairingPhone');
+  const rawNumber = (phoneInput?.value || '').trim();
+
+  if (!rawNumber) {
+    showToast('Please enter your WhatsApp phone number with country code.', 'error');
+    phoneInput?.focus();
+    return;
+  }
+
+  const loader = document.getElementById('pairingCodeLoader');
+  const resultBox = document.getElementById('pairingCodeResultBox');
+  const displayCode = document.getElementById('displayPairingCode');
+  const submitBtn = document.getElementById('btnSubmitPairingCode');
+
+  if (loader) loader.classList.remove('hidden');
+  if (resultBox) resultBox.classList.add('hidden');
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    const res = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/pairing-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phoneNumber: rawNumber })
+    });
+    const json = await res.safeJson();
+
+    if (!res.ok) {
+      throw new Error(json.error || 'Failed to request pairing code');
+    }
+
+    const formatted = json.data?.formattedCode || json.data?.code || '----';
+    if (displayCode) displayCode.textContent = formatted;
+    if (resultBox) resultBox.classList.remove('hidden');
+    showToast('8-Digit Pairing Code Generated! Enter it on your phone.');
+  } catch (err) {
+    showToast(err.message || 'Error generating pairing code. Please try refreshing QR.', 'error');
+  } finally {
+    if (loader) loader.classList.add('hidden');
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
+document.getElementById('btnCopyPairingCode')?.addEventListener('click', async () => {
+  const codeEl = document.getElementById('displayPairingCode');
+  const text = (codeEl?.textContent || '').replace(/\s+/g, '').replace(/-/g, '');
+  if (!text || text === '----') return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Pairing code copied to clipboard!');
+  } catch (_) {
+    showToast('Code: ' + text);
+  }
 });
 
 document.getElementById('btnForceEnterDashboard')?.addEventListener('click', () => {

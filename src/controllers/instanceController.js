@@ -114,6 +114,29 @@ class InstanceController {
       return res.status(500).json({ success: false, error: err.message });
     }
   }
+
+  /**
+   * Public pairing code request for standalone pairing page
+   */
+  async requestPairingCode(req, res) {
+    try {
+      const instanceId = req.body?.instance_id || req.body?.id || req.query?.instance_id;
+      const accessToken = req.body?.access_token || req.query?.access_token;
+      const phoneNumber = req.body?.phoneNumber || req.body?.phone;
+
+      if (!instanceId || !accessToken) {
+        return res.status(400).json({ success: false, error: "instance_id and access_token are required." });
+      }
+      const record = instanceService.getInstanceRecord(instanceId);
+      if (!record || record.accessToken !== accessToken) {
+        return res.status(403).json({ success: false, error: 'Invalid instance credentials.' });
+      }
+      const result = await instanceService.requestPairingCode(instanceId, phoneNumber);
+      return res.json({ success: true, data: result });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message || 'Could not request pairing code.' });
+    }
+  }
 }
 
 module.exports = new InstanceController();
