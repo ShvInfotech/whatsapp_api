@@ -1,5 +1,16 @@
 [
   {
+    "id": "log_7e9458506d6b",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "9792247446FED",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T04:18:03.250Z"
+  },
+  {
     "id": "log_53df10607639",
     "userId": "6ab11fb4efa3c9a73a9013a1",
     "instanceId": "9792247446FED",

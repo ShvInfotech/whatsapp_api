@@ -53,6 +53,7 @@ class WhatsAppService {
 
     const puppeteerOptions = {
       headless: config.headless,
+      protocolTimeout: 180000,
       args: [...DEFAULT_PUPPETEER_ARGS]
     };
 
@@ -62,7 +63,7 @@ class WhatsAppService {
     }
 
     const client = new Client({
-      authTimeoutMs: 90000,
+      authTimeoutMs: 120000,
       authStrategy: new LocalAuth({
         clientId: this.sessionId,
         dataPath: config.authDataPath

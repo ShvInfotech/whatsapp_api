@@ -252,12 +252,12 @@ exports.ExposeAuthStore = () => {
       let clientContent = fs.readFileSync(clientPath, 'utf8');
       let clientModified = false;
 
-      // Fix 2a: Robust wait loop with 90s timeout + DOM [data-ref]/canvas detection for high-load servers
-      const robustWait90 = `        if (
+      // Fix 2a: Robust wait loop with 120s timeout + DOM [data-ref]/canvas detection + no fatal throw
+      const robustWaitBlock = `        if (
             this.options.authTimeoutMs === undefined ||
             this.options.authTimeoutMs == 0
         ) {
-            this.options.authTimeoutMs = 90000;
+            this.options.authTimeoutMs = 120000;
         }
         let start = Date.now();
         let timeout = this.options.authTimeoutMs;
@@ -280,14 +280,31 @@ exports.ExposeAuthStore = () => {
                 break;
             }
             await new Promise((r) => setTimeout(r, 250));
-        }`;
+        }
+        if (!res) {
+            console.warn('[WWebJS] auth check timed out waiting for Debug.VERSION or QR element; proceeding with injection anyway...');
+        }
+        await this.setDeviceName(
+            this.options.deviceName,
+            this.options.browserName,
+        ).catch(() => {});
+        const pairWithPhoneNumber = this.options.pairWithPhoneNumber;
+        const version = await this.getWWebVersion().catch(() => null);`;
 
-      if (!clientContent.includes('document.querySelector(\'div[data-ref]\')')) {
-        const injectWaitRegex = /(async inject\(\)\s*\{)[\s\S]*?(let start = Date\.now\(\);[\s\S]*?if \(!res\) \{[\s\S]*?throw 'auth timeout';[\s\S]*?\})/;
+      if (clientContent.includes("throw 'auth timeout';") || clientContent.includes('throw "auth timeout";') || !clientContent.includes('[WWebJS] auth check timed out')) {
+        const injectWaitRegex = /(async inject\(\)\s*\{)[\s\S]*?(let start = Date\.now\(\);[\s\S]*?(?:throw ['"]auth timeout['"];|proceeding with injection anyway)[\s\S]*?const version = await this\.getWWebVersion\(\)[^;]*;)/;
         if (injectWaitRegex.test(clientContent)) {
-          clientContent = clientContent.replace(injectWaitRegex, `$1\n${robustWait90}\n        if (!res) {\n            throw 'auth timeout';\n        }`);
+          clientContent = clientContent.replace(injectWaitRegex, `$1\n${robustWaitBlock}`);
           clientModified = true;
-          console.log('[Patch] Client.js upgraded to robust 90s wait loop with DOM QR detection.');
+          console.log('[Patch] Client.js upgraded: auth timeout crash eliminated, resilient wait loop installed.');
+        } else {
+          // Fallback direct replace if regex didn't catch variation
+          const oldWaitPattern = /let start = Date\.now\(\);[\s\S]*?if \(!res\) \{[\s\S]*?throw ['"]auth timeout['"];[\s\S]*?\}/;
+          if (oldWaitPattern.test(clientContent)) {
+            clientContent = clientContent.replace(oldWaitPattern, robustWaitBlock);
+            clientModified = true;
+            console.log('[Patch] Client.js upgraded (fallback match): auth timeout crash eliminated.');
+          }
         }
       }
 

@@ -143,7 +143,7 @@ async function startServer() {
     whatsappService.initialize().catch((err) => {
       console.error('[Server] Failed to initialize WhatsApp Service:', err);
     });
-  }, 4000);
+  }, 15000);
 
   // Graceful Shutdown Handler
   const shutdown = async (signal) => {

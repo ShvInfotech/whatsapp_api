@@ -173,6 +173,7 @@ class InstanceService {
 
     const puppeteerOptions = {
       headless: config.headless,
+      protocolTimeout: 180000,
       args: [...DEFAULT_PUPPETEER_ARGS]
     };
 
@@ -181,7 +182,7 @@ class InstanceService {
     }
 
     const client = new Client({
-      authTimeoutMs: 90000,
+      authTimeoutMs: 120000,
       authStrategy: new LocalAuth({
         clientId: instanceId,
         dataPath: config.authDataPath

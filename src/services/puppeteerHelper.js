@@ -25,9 +25,7 @@ const DEFAULT_PUPPETEER_ARGS = [
   '--disable-breakpad',
   '--disable-component-update',
   '--disable-domain-reliability',
-  '--disable-sync',
-  '--js-flags=--max-old-space-size=512',
-  '--renderer-process-limit=2'
+  '--disable-sync'
 ];
 
 /**
