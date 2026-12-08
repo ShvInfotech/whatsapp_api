@@ -1,5 +1,49 @@
 [
   {
+    "id": "log_54562201a5b1",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hi 919714920969, you left {{item_name}} in your shopping cart! Complete your order now and...",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T12:01:39.403Z"
+  },
+  {
+    "id": "log_f4ce47b8dd6b",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hi there! 📅 Confirming our upcoming meeting scheduled for today. Looking forward to our c...",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T12:01:28.207Z"
+  },
+  {
+    "id": "log_935c2ba1f877",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Dear Customer, this is a friendly reminder that your payment is due. Please review your ac...",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T12:01:16.036Z"
+  },
+  {
+    "id": "log_1e8531c95acd",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-01T12:01:08.302Z"
+  },
+  {
     "id": "log_144ee19bc724",
     "userId": "6ab11fb4efa3c9a73a9013a1",
     "instanceId": "83B914FA29763",

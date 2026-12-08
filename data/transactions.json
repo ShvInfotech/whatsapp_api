@@ -1,5 +1,21 @@
 [
   {
+    "id": "tx_cd80b1972141",
+    "orderId": "ord_1796126327438",
+    "paymentId": "sim_1796126327438",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "userName": "Darshik Shekhada",
+    "userEmail": "darshikshekhada07@gmail.com",
+    "planId": "agency",
+    "planName": "Agency Unlimited Plan",
+    "amount": 3999,
+    "currency": "INR",
+    "creditsAdded": 100000,
+    "status": "captured",
+    "method": "Simulation Mode",
+    "createdAt": "2026-12-01T11:58:47.438Z"
+  },
+  {
     "id": "tx_61093d41e5ca",
     "orderId": "ord_1794991334266",
     "paymentId": "sim_1794991334266",
