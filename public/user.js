@@ -185,6 +185,7 @@ document.addEventListener('click', (e) => {
   if (targetId === 'plansTab') loadPlansPage();
   if (targetId === 'settingsTab') loadSettingsPage();
   if (targetId === 'myDeviceTab' && myInstance) refreshQr();
+  if (targetId === 'chatsTab') loadUserChats();
 
   // Close mobile sidebar if open
   const mobileSb = document.getElementById('workspaceSidebar') || document.getElementById('workspaceSidebarRight');
@@ -3136,4 +3137,740 @@ document.getElementById('headerDropdownLogout')?.addEventListener('click', () =>
   headerProfileDropdown?.classList.add('hidden');
   headerProfileContainer?.classList.remove('open');
   document.getElementById('userLogout')?.click();
+});
+
+// ====================================================================
+// WHATSAPP CHATS & CONVERSATION HISTORY MODULE
+// ====================================================================
+let waAllChats = [];
+let waActiveChat = null;
+let waChatPendingAttachment = null;
+let waChatsAutoRefreshTimer = null;
+let waCurrentMsgLimit = 1000;
+const waChatProfilePics = {};
+const waMediaCache = {};
+let waImageObserver = null;
+
+function renderAvatarInner(chat, fallbackInitial) {
+  const picUrl = chat && chat.id ? waChatProfilePics[chat.id] : null;
+  if (picUrl) {
+    return `<img src="${escapeChatHtml(picUrl)}" alt="${escapeChatHtml(fallbackInitial)}" onerror="this.parentElement.textContent=this.alt;" />`;
+  }
+  return escapeChatHtml(fallbackInitial);
+}
+
+async function fetchMissingProfilePics(chatsList, maxTotal = 100) {
+  if (!myInstance || !myInstance.id || !Array.isArray(chatsList) || !chatsList.length) return;
+  const allMissing = chatsList
+    .map((c) => c && c.id)
+    .filter((id) => id && !(id in waChatProfilePics))
+    .slice(0, maxTotal);
+  if (!allMissing.length) return;
+
+  for (let i = 0; i < allMissing.length; i += 25) {
+    const batch = allMissing.slice(i, i + 25);
+    batch.forEach((id) => { waChatProfilePics[id] = null; });
+
+    try {
+      const response = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats/profile-pics`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatIds: batch })
+      });
+      const res = await response.safeJson();
+      if (response.ok && res.success && res.data) {
+        let updated = false;
+        for (const [id, url] of Object.entries(res.data)) {
+          if (url) {
+            waChatProfilePics[id] = url;
+            updated = true;
+          }
+        }
+        if (updated) {
+          renderChatsList();
+          if (waActiveChat && waChatProfilePics[waActiveChat.id]) {
+            const avatarEl = document.getElementById('waActiveChatAvatar');
+            if (avatarEl) {
+              const init = (waActiveChat.name || waActiveChat.phone || '?').trim().charAt(0).toUpperCase();
+              avatarEl.innerHTML = renderAvatarInner(waActiveChat, init);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+}
+
+function parseVCardData(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  let name = '';
+  const phones = [];
+  let email = '';
+  let photo = '';
+  for (const line of lines) {
+    if (line.startsWith('FN:')) {
+      name = line.slice(3).trim();
+    } else if (/^TEL/i.test(line)) {
+      const idx = line.indexOf(':');
+      if (idx !== -1) phones.push(line.slice(idx + 1).trim());
+    } else if (/^EMAIL/i.test(line)) {
+      const idx = line.indexOf(':');
+      if (idx !== -1 && !email) email = line.slice(idx + 1).trim();
+    } else if (/^PHOTO;/i.test(line) && line.includes('BASE64:')) {
+      const b64 = line.split('BASE64:')[1]?.trim();
+      if (b64) photo = `data:image/jpeg;base64,${b64}`;
+    }
+  }
+  return { name: name || phones[0] || 'Contact', phones, email, photo };
+}
+
+function startChatsAutoRefresh() {
+  if (waChatsAutoRefreshTimer) return;
+  waChatsAutoRefreshTimer = setInterval(() => {
+    const chatsPanel = document.getElementById('chatsTab');
+    if (!chatsPanel || !chatsPanel.classList.contains('active')) {
+      clearInterval(waChatsAutoRefreshTimer);
+      waChatsAutoRefreshTimer = null;
+      return;
+    }
+    loadUserChats(true);
+  }, 5000);
+}
+
+function escapeChatHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatChatTime(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatChatListTime(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(now.getDate() - 1);
+  const sameDay = (a, b) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+
+  if (sameDay(d, now)) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (sameDay(d, yesterday)) {
+    return 'Yesterday';
+  }
+  return d.toLocaleDateString('en-GB');
+}
+
+function renderChatsList() {
+  const listEl = document.getElementById('waChatsList');
+  if (!listEl) return;
+
+  const query = (document.getElementById('waChatSearchInput')?.value || '').trim().toLowerCase();
+  const filtered = query
+    ? waAllChats.filter((c) =>
+        (c.name || '').toLowerCase().includes(query) ||
+        (c.phone || '').toLowerCase().includes(query) ||
+        (c.id || '').toLowerCase().includes(query)
+      )
+    : waAllChats;
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="wa-chat-empty-state"><p>No chats found.</p></div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((chat) => {
+    const isActive = waActiveChat && waActiveChat.id === chat.id;
+    const initial = (chat.name || chat.phone || '?').trim().charAt(0).toUpperCase();
+    const previewText = chat.lastMessage
+      ? `${chat.lastMessage.fromMe ? 'You: ' : ''}${chat.lastMessage.body || ''}`
+      : (chat.phone ? `+${chat.phone}` : 'Tap to open chat');
+    const timeStr = formatChatListTime(chat.timestamp);
+    const unreadBadge = chat.unreadCount > 0 ? `<span class="wa-chat-unread">${chat.unreadCount}</span>` : '';
+
+    return `
+      <button type="button" class="wa-chat-item ${isActive ? 'active' : ''}" data-chat-id="${escapeChatHtml(chat.id)}">
+        <div class="wa-chat-avatar ${chat.isGroup ? 'group' : ''}">${renderAvatarInner(chat, initial)}</div>
+        <div class="wa-chat-meta">
+          <div class="wa-chat-row-top">
+            <span class="wa-chat-name">${escapeChatHtml(chat.name || chat.phone || chat.id)}</span>
+            <span class="wa-chat-time">${escapeChatHtml(timeStr)}</span>
+          </div>
+          <div class="wa-chat-row-bottom">
+            <span class="wa-chat-preview">${escapeChatHtml(previewText)}</span>
+            ${unreadBadge}
+          </div>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+async function loadUserChats(silent = false) {
+  const listEl = document.getElementById('waChatsList');
+  if (!listEl) return;
+
+  if (!myInstance || !myInstance.id) {
+    if (!silent) {
+      listEl.innerHTML = '<div class="wa-chat-empty-state"><p>WhatsApp instance is not ready yet.</p></div>';
+    }
+    return;
+  }
+
+  startChatsAutoRefresh();
+  if (!silent) {
+    listEl.innerHTML = '<div class="wa-chat-empty-state"><p>Loading WhatsApp chats...</p></div>';
+  }
+  try {
+    const response = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats`);
+    const res = await response.safeJson();
+    if (!response.ok || !res.success) {
+      throw new Error(res.error || 'Connect your WhatsApp first to view chats.');
+    }
+    const prevActiveTs = waActiveChat ? (waActiveChat.timestamp || 0) : 0;
+    waAllChats = Array.isArray(res.data) ? res.data : [];
+    renderChatsList();
+    fetchMissingProfilePics(waAllChats);
+
+    if (waActiveChat) {
+      const updatedActive = waAllChats.find((c) => c.id === waActiveChat.id);
+      if (updatedActive && updatedActive.timestamp > prevActiveTs) {
+        openUserChat(updatedActive, true);
+      }
+    }
+  } catch (err) {
+    if (!silent) {
+      listEl.innerHTML = `<div class="wa-chat-empty-state"><p>${escapeChatHtml(err.message || 'Connect your WhatsApp first to view chats.')}</p></div>`;
+    }
+  }
+}
+
+async function openUserChat(chat, silent = false, customLimit = null, prevMsgCount = 0) {
+  if (!chat || !myInstance || !myInstance.id) return;
+  const isSameChat = waActiveChat && waActiveChat.id === chat.id;
+  if (!isSameChat && !customLimit) {
+    waCurrentMsgLimit = 1000;
+  } else if (customLimit) {
+    waCurrentMsgLimit = customLimit;
+  }
+  waActiveChat = chat;
+  renderChatsList();
+
+  const headerEl = document.getElementById('waChatHeader');
+  const composerEl = document.getElementById('waChatComposerForm');
+  const messagesEl = document.getElementById('waChatMessages');
+  const avatarEl = document.getElementById('waActiveChatAvatar');
+  const nameEl = document.getElementById('waActiveChatName');
+  const subEl = document.getElementById('waActiveChatSub');
+
+  if (headerEl) headerEl.style.display = 'flex';
+  if (composerEl) composerEl.style.display = 'flex';
+  if (avatarEl) {
+    const init = (chat.name || chat.phone || '?').trim().charAt(0).toUpperCase();
+    avatarEl.innerHTML = renderAvatarInner(chat, init);
+    avatarEl.className = `wa-chat-avatar ${chat.isGroup ? 'group' : ''}`;
+  }
+  if (nameEl) nameEl.textContent = chat.name || chat.phone || chat.id;
+  if (subEl) subEl.textContent = chat.isGroup ? 'Group Chat' : (chat.phone ? `+${chat.phone}` : 'WhatsApp Contact');
+  if (messagesEl && !silent && !customLimit) messagesEl.innerHTML = '<div class="wa-chat-empty-state"><p>Loading messages...</p></div>';
+
+  try {
+    const response = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats/${encodeURIComponent(chat.id)}/messages?limit=${waCurrentMsgLimit}`);
+    const res = await response.safeJson();
+    if (!response.ok || !res.success) {
+      throw new Error(res.error || 'Unable to load chat messages.');
+    }
+    const msgs = res?.data?.messages || [];
+    if (!messagesEl) return;
+
+    if (!msgs.length) {
+      messagesEl.innerHTML = '<div class="wa-chat-empty-state"><p>No messages in this chat yet.</p></div>';
+      return;
+    }
+
+    let lastDateLabel = '';
+    const htmlParts = [];
+    const reachedEnd = Boolean(customLimit && msgs.length <= prevMsgCount);
+    if (msgs.length > 0 && waCurrentMsgLimit < 5000 && !reachedEnd) {
+      htmlParts.push(`<div style="align-self:center;margin:4px 0 8px 0;"><button type="button" id="btnLoadOlderMessages" class="btn btn-secondary btn-sm">Load Older Messages</button></div>`);
+    } else if (reachedEnd) {
+      htmlParts.push(`<div class="wa-date-divider">No older messages available on WhatsApp Web</div>`);
+    }
+    const headerOlderBtn = document.getElementById('btnHeaderLoadOlder');
+    if (headerOlderBtn) {
+      headerOlderBtn.style.display = reachedEnd ? 'none' : '';
+    }
+
+    const formatWhatsAppText = (raw) => {
+      let safe = escapeChatHtml(raw || '');
+      // Clickable URLs (http://, https://, www.)
+      safe = safe.replace(/((https?:\/\/|www\.)[^\s<]+)/gi, (match) => {
+        const href = match.toLowerCase().startsWith('www.') ? `https://${match}` : match;
+        return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="wa-msg-link">${match}</a>`;
+      });
+      // WhatsApp text styles: *bold*, _italic_, ~strike~
+      safe = safe.replace(/\*([^*\n]+)\*/g, '<strong>$1</strong>');
+      safe = safe.replace(/_([^_\n]+)_/g, '<em>$1</em>');
+      safe = safe.replace(/~([^~\n]+)~/g, '<del>$1</del>');
+      return safe;
+    };
+
+    const getDateLabel = (unixSec) => {
+      if (!unixSec) return '';
+      const d = new Date(unixSec * 1000);
+      if (Number.isNaN(d.getTime())) return '';
+      const today = new Date();
+      const yesterday = new Date();
+      yesterday.setDate(today.getDate() - 1);
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      if (sameDay(d, today)) return 'Today';
+      if (sameDay(d, yesterday)) return 'Yesterday';
+      return d.toLocaleDateString([], { day: '2-digit', month: 'short', year: 'numeric' });
+    };
+
+    const renderTicks = (m) => {
+      if (!m.fromMe) return '';
+      if (m.ack >= 3) return '<span class="wa-msg-ticks read">✓✓</span>';
+      if (m.ack === 2) return '<span class="wa-msg-ticks">✓✓</span>';
+      if (m.ack === 1) return '<span class="wa-msg-ticks">✓</span>';
+      return '';
+    };
+
+    for (const m of msgs) {
+      const dateLabel = getDateLabel(m.timestamp);
+      if (dateLabel && dateLabel !== lastDateLabel) {
+        lastDateLabel = dateLabel;
+        htmlParts.push(`<div class="wa-date-divider">${escapeChatHtml(dateLabel)}</div>`);
+      }
+
+      const side = m.fromMe ? 'outgoing' : 'incoming';
+      const timeStr = formatChatTime(m.timestamp);
+      const senderHtml = (chat.isGroup && !m.fromMe && m.author)
+        ? `<div class="wa-msg-sender">+${escapeChatHtml(String(m.author).replace(/@.*/, ''))}</div>`
+        : '';
+
+      if (m.type === 'vcard' || (m.body && m.body.trim().startsWith('BEGIN:VCARD'))) {
+        const vc = parseVCardData(m.body);
+        const vcInitial = (vc?.name || 'C').charAt(0).toUpperCase();
+        const photoHtml = vc?.photo
+          ? `<img src="${escapeChatHtml(vc.photo)}" alt="${escapeChatHtml(vc.name)}" class="wa-vcard-photo" />`
+          : `<div class="wa-vcard-photo">${escapeChatHtml(vcInitial)}</div>`;
+        const phoneHtml = vc?.phones?.length ? `<div class="wa-vcard-sub">${escapeChatHtml(vc.phones.join(', '))}</div>` : '';
+        const emailHtml = vc?.email ? `<div class="wa-vcard-sub">${escapeChatHtml(vc.email)}</div>` : '';
+        htmlParts.push(`
+          <div class="wa-msg-bubble ${side}">
+            ${senderHtml}
+            <div class="wa-vcard-card">
+              ${photoHtml}
+              <div class="wa-vcard-info">
+                <div class="wa-vcard-name">👤 ${escapeChatHtml(vc?.name || 'Contact')}</div>
+                ${phoneHtml}
+                ${emailHtml}
+              </div>
+            </div>
+            <div class="wa-msg-meta">
+              <span>${escapeChatHtml(timeStr)}</span>
+              ${renderTicks(m)}
+            </div>
+          </div>
+        `);
+        continue;
+      }
+
+      if (m.type === 'call_log') {
+        const callText = m.body || 'Call';
+        const isMissed = callText.toLowerCase().includes('missed');
+        const isVideo = callText.toLowerCase().includes('video');
+        const icon = isVideo ? '📹' : '📞';
+        htmlParts.push(`
+          <div class="wa-msg-bubble ${side}">
+            ${senderHtml}
+            <div class="wa-msg-call-log ${isMissed ? 'missed' : ''}">
+              <span>${icon}</span>
+              <span>${escapeChatHtml(callText)}</span>
+            </div>
+            <div class="wa-msg-meta">
+              <span>${escapeChatHtml(timeStr)}</span>
+              ${renderTicks(m)}
+            </div>
+          </div>
+        `);
+        continue;
+      }
+
+      let mediaHtml = '';
+      const cachedHd = m.id ? waMediaCache[m.id] : null;
+      if (cachedHd && (m.type === 'image' || m.type === 'sticker' || m.thumbnail)) {
+        mediaHtml = `<img src="${escapeChatHtml(cachedHd)}" alt="${escapeChatHtml(m.type || 'image')}" class="wa-msg-image" data-media-msg-id="${escapeChatHtml(m.id)}" data-upgraded="1" title="Click to view full screen" />`;
+      } else if (m.thumbnail) {
+        mediaHtml = `<img src="${escapeChatHtml(m.thumbnail)}" alt="${escapeChatHtml(m.type || 'image')}" class="wa-msg-image" data-media-msg-id="${escapeChatHtml(m.id)}" title="Click to view full screen" />`;
+      } else if (m.hasMedia && (m.type === 'image' || m.type === 'sticker')) {
+        mediaHtml = `<button type="button" class="wa-msg-media-btn wa-auto-load-image" data-media-msg-id="${escapeChatHtml(m.id)}" data-media-type="${escapeChatHtml(m.type)}">🖼️ Loading image...</button>`;
+      } else if (m.hasMedia) {
+        const label = m.type === 'ptt' || m.type === 'audio'
+          ? '🎵 Voice / Audio'
+          : (m.type === 'document' ? `📄 Document${m.filename ? `: ${m.filename}` : ''}` : (m.type === 'video' ? '🎬 Video' : `📎 ${m.type || 'Media'}`));
+        mediaHtml = `<button type="button" class="wa-msg-media-btn" data-media-msg-id="${escapeChatHtml(m.id)}" data-media-type="${escapeChatHtml(m.type || '')}">${escapeChatHtml(label)} (Load)</button>`;
+      }
+
+      const bodyHtml = m.body ? `<div class="wa-msg-body">${formatWhatsAppText(m.body)}</div>` : (!mediaHtml ? '<div class="wa-msg-body"><em>(Message)</em></div>' : '');
+      htmlParts.push(`
+        <div class="wa-msg-bubble ${side}">
+          ${senderHtml}
+          ${mediaHtml}
+          ${bodyHtml}
+          <div class="wa-msg-meta">
+            <span>${escapeChatHtml(timeStr)}</span>
+            ${renderTicks(m)}
+          </div>
+        </div>
+      `);
+    }
+
+    const prevScrollHeight = messagesEl.scrollHeight;
+    messagesEl.innerHTML = htmlParts.join('');
+    if (customLimit) {
+      messagesEl.scrollTop = Math.max(0, messagesEl.scrollHeight - prevScrollHeight);
+    } else if (!silent) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    document.getElementById('btnLoadOlderMessages')?.addEventListener('click', (ev) => {
+      const btn = ev.currentTarget;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Loading older...';
+      }
+      openUserChat(waActiveChat, true, Math.min(5000, waCurrentMsgLimit + 500), msgs.length);
+    });
+
+    // Upgrade visible images to full HD using IntersectionObserver + waMediaCache
+    if (waImageObserver) {
+      waImageObserver.disconnect();
+      waImageObserver = null;
+    }
+
+    const upgradeQueue = [];
+    let isUpgrading = false;
+    const processUpgradeQueue = async () => {
+      if (isUpgrading) return;
+      isUpgrading = true;
+      try {
+        while (upgradeQueue.length > 0 && waActiveChat && waActiveChat.id === chat.id) {
+          const el = upgradeQueue.shift();
+          const mId = el && el.getAttribute('data-media-msg-id');
+          if (!mId || el.dataset.upgraded === '1') continue;
+
+          if (waMediaCache[mId]) {
+            if (el.tagName === 'IMG') {
+              el.src = waMediaCache[mId];
+              el.dataset.upgraded = '1';
+            } else {
+              const img = document.createElement('img');
+              img.src = waMediaCache[mId];
+              img.className = 'wa-msg-image';
+              img.dataset.upgraded = '1';
+              img.setAttribute('data-media-msg-id', mId);
+              el.replaceWith(img);
+            }
+            continue;
+          }
+
+          try {
+            const mediaResp = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats/${encodeURIComponent(chat.id)}/messages/${encodeURIComponent(mId)}/media`);
+            const mediaJson = await mediaResp.safeJson();
+            if (mediaResp.ok && mediaJson.success && mediaJson.data && mediaJson.data.data && mediaJson.data.mimetype?.startsWith('image/')) {
+              const imgUrl = `data:${mediaJson.data.mimetype};base64,${mediaJson.data.data}`;
+              if (!mediaJson.data.isThumbnail) {
+                waMediaCache[mId] = imgUrl;
+              }
+              if (el.tagName === 'IMG') {
+                if (!mediaJson.data.isThumbnail) {
+                  el.src = imgUrl;
+                  el.dataset.upgraded = '1';
+                }
+              } else {
+                const img = document.createElement('img');
+                img.src = imgUrl;
+                img.className = 'wa-msg-image';
+                if (!mediaJson.data.isThumbnail) img.dataset.upgraded = '1';
+                img.setAttribute('data-media-msg-id', mId);
+                el.replaceWith(img);
+              }
+            } else if (el.tagName === 'BUTTON') {
+              el.textContent = '🖼️ Image (Tap to retry)';
+            }
+          } catch (_) {
+            if (el.tagName === 'BUTTON') {
+              el.textContent = '🖼️ Image (Tap to retry)';
+            }
+          }
+        }
+      } finally {
+        isUpgrading = false;
+      }
+    };
+
+    const allImgEls = Array.from(messagesEl.querySelectorAll('.wa-msg-image[data-media-msg-id], .wa-auto-load-image[data-media-msg-id]'));
+    if (typeof IntersectionObserver === 'function') {
+      waImageObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const el = entry.target;
+            waImageObserver.unobserve(el);
+            if (el.dataset.upgraded !== '1') {
+              upgradeQueue.push(el);
+              processUpgradeQueue();
+            }
+          }
+        }
+      }, { root: messagesEl, rootMargin: '200px' });
+      allImgEls.forEach((el) => {
+        if (el.dataset.upgraded !== '1') waImageObserver.observe(el);
+      });
+    } else {
+      allImgEls.slice(-10).reverse().forEach((el) => upgradeQueue.push(el));
+      processUpgradeQueue();
+    }
+  } catch (err) {
+    if (messagesEl) {
+      messagesEl.innerHTML = `<div class="wa-chat-empty-state"><p>${escapeChatHtml(err.message || 'Unable to load chat messages.')}</p></div>`;
+    }
+  }
+}
+
+document.getElementById('btnRefreshChats')?.addEventListener('click', () => {
+  loadUserChats();
+});
+
+document.getElementById('waChatSearchInput')?.addEventListener('input', () => {
+  renderChatsList();
+});
+
+document.getElementById('waChatsList')?.addEventListener('click', (e) => {
+  const item = e.target.closest('.wa-chat-item[data-chat-id]');
+  if (!item) return;
+  const chatId = item.getAttribute('data-chat-id');
+  const found = waAllChats.find((c) => c.id === chatId);
+  if (found) openUserChat(found);
+});
+
+document.getElementById('btnRefreshChatHistory')?.addEventListener('click', () => {
+  if (waActiveChat) openUserChat(waActiveChat);
+});
+
+document.getElementById('btnHeaderLoadOlder')?.addEventListener('click', async (ev) => {
+  if (!waActiveChat) return;
+  const btn = ev.currentTarget;
+  const curCount = document.querySelectorAll('#waChatMessages .wa-msg-bubble').length;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Loading...';
+  }
+  try {
+    await openUserChat(waActiveChat, true, Math.min(5000, waCurrentMsgLimit + 500), curCount);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Load Older';
+    }
+  }
+});
+
+document.getElementById('waLightboxClose')?.addEventListener('click', () => {
+  document.getElementById('waImageLightbox')?.classList.remove('open');
+});
+
+document.getElementById('waImageLightbox')?.addEventListener('click', (e) => {
+  if (e.target && e.target.id === 'waImageLightbox') {
+    e.target.classList.remove('open');
+  }
+});
+
+document.getElementById('waChatMessages')?.addEventListener('click', async (e) => {
+  const target = e.target.closest('[data-media-msg-id]');
+  if (!target || !waActiveChat || !myInstance || !myInstance.id) return;
+  const messageId = target.getAttribute('data-media-msg-id');
+  if (!messageId) return;
+
+  const isImg = target.tagName === 'IMG';
+  const isButton = target.tagName === 'BUTTON';
+  const origText = isButton ? target.textContent : '';
+
+  if (isImg) {
+    const lb = document.getElementById('waImageLightbox');
+    const lbImg = document.getElementById('waLightboxImg');
+    const lbDl = document.getElementById('waLightboxDownload');
+    if (lb && lbImg) {
+      lbImg.src = target.src;
+      if (lbDl) lbDl.href = target.src;
+      lb.classList.add('open');
+    }
+    if (target.dataset.upgraded === '1') return;
+  }
+
+  if (isButton) {
+    target.disabled = true;
+    target.textContent = 'Loading...';
+  }
+
+  try {
+    const response = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats/${encodeURIComponent(waActiveChat.id)}/messages/${encodeURIComponent(messageId)}/media`);
+    const res = await response.safeJson();
+    if (!response.ok || !res.success || !res.data || !res.data.data) {
+      throw new Error(res.error || 'Media unavailable.');
+    }
+    const { mimetype, data, filename } = res.data;
+    const dataUrl = `data:${mimetype};base64,${data}`;
+
+    if (mimetype.startsWith('image/')) {
+      if (isImg) {
+        target.src = dataUrl;
+        target.dataset.upgraded = '1';
+        const lbImg = document.getElementById('waLightboxImg');
+        const lbDl = document.getElementById('waLightboxDownload');
+        if (lbImg && document.getElementById('waImageLightbox')?.classList.contains('open')) {
+          lbImg.src = dataUrl;
+          if (lbDl) {
+            lbDl.href = dataUrl;
+            if (filename) lbDl.download = filename;
+          }
+        }
+      } else {
+        const img = document.createElement('img');
+        img.src = dataUrl;
+        img.className = 'wa-msg-image';
+        img.dataset.upgraded = '1';
+        img.setAttribute('data-media-msg-id', messageId);
+        target.replaceWith(img);
+      }
+    } else if (mimetype.startsWith('audio/')) {
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.src = dataUrl;
+      audio.style.maxWidth = '240px';
+      target.replaceWith(audio);
+    } else if (mimetype.startsWith('video/')) {
+      const video = document.createElement('video');
+      video.controls = true;
+      video.src = dataUrl;
+      video.style.maxWidth = '260px';
+      video.style.borderRadius = '8px';
+      target.replaceWith(video);
+    } else {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = filename || 'attachment';
+      a.click();
+      if (isButton) {
+        target.disabled = false;
+        target.textContent = origText;
+      }
+    }
+  } catch (err) {
+    if (isButton) {
+      alert(err.message || 'Could not load media.');
+      target.disabled = false;
+      target.textContent = origText;
+    }
+  }
+});
+
+document.getElementById('btnChatAttachFile')?.addEventListener('click', () => {
+  document.getElementById('waChatFileInput')?.click();
+});
+
+document.getElementById('waChatFileInput')?.addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    waChatPendingAttachment = {
+      data: reader.result,
+      mimetype: file.type || 'application/octet-stream',
+      filename: file.name
+    };
+    const bar = document.getElementById('waChatAttachmentBar');
+    const nameEl = document.getElementById('waChatAttachmentName');
+    if (nameEl) nameEl.textContent = `Attached: ${file.name}`;
+    if (bar) bar.style.display = 'flex';
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById('btnClearChatAttachment')?.addEventListener('click', () => {
+  waChatPendingAttachment = null;
+  const fileInput = document.getElementById('waChatFileInput');
+  if (fileInput) fileInput.value = '';
+  const bar = document.getElementById('waChatAttachmentBar');
+  if (bar) bar.style.display = 'none';
+});
+
+document.getElementById('waChatComposerForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!waActiveChat || !myInstance || !myInstance.id) return;
+
+  const inputEl = document.getElementById('waChatMessageInput');
+  const sendBtn = document.getElementById('btnSendChatMessage');
+  const messageText = (inputEl?.value || '').trim();
+  const attachment = waChatPendingAttachment;
+
+  if (!messageText && !attachment) return;
+
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Sending...';
+  }
+
+  try {
+    const payload = {
+      message: messageText,
+      recipientPhone: waActiveChat.phone || '',
+      recipientName: waActiveChat.name || ''
+    };
+    if (attachment) {
+      payload.media = attachment;
+    }
+
+    const response = await api(`/api/user/instances/${encodeURIComponent(myInstance.id)}/chats/${encodeURIComponent(waActiveChat.id)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const res = await response.safeJson();
+    if (!response.ok || !res.success) {
+      throw new Error(res.error || 'Failed to send message.');
+    }
+
+    if (inputEl) inputEl.value = '';
+    waChatPendingAttachment = null;
+    const fileInput = document.getElementById('waChatFileInput');
+    if (fileInput) fileInput.value = '';
+    const bar = document.getElementById('waChatAttachmentBar');
+    if (bar) bar.style.display = 'none';
+
+    await openUserChat(waActiveChat);
+    if (typeof loadStats === 'function') loadStats();
+  } catch (err) {
+    alert(err.message || 'Failed to send message.');
+  } finally {
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Send';
+    }
+  }
 });

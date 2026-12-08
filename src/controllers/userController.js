@@ -409,6 +409,128 @@ class UserController {
     return this.sendMessage(req, res);
   }
 
+  async getChats(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+      const limit = Number(req.query.limit) || 5000;
+      const chats = await instanceService.getChats(req.params.id, limit);
+      return res.json({ success: true, data: chats });
+    } catch (error) {
+      const msg = error.message || 'Unable to load WhatsApp chats.';
+      return res.status(msg.includes('not connected') || msg.includes('logged out') ? 503 : 400).json({
+        success: false,
+        error: msg
+      });
+    }
+  }
+
+  async getChatMessages(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+      const chatId = req.params.chatId || req.query.chatId;
+      const limit = Number(req.query.limit) || 50;
+      const data = await instanceService.getChatMessages(req.params.id, chatId, limit);
+      return res.json({ success: true, data });
+    } catch (error) {
+      const msg = error.message || 'Unable to load chat messages.';
+      return res.status(msg.includes('not connected') || msg.includes('logged out') ? 503 : 400).json({
+        success: false,
+        error: msg
+      });
+    }
+  }
+
+  async getChatMessageMedia(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+      const { chatId, messageId } = req.params;
+      const media = await instanceService.getChatMessageMedia(req.params.id, chatId, messageId);
+      return res.json({ success: true, data: media });
+    } catch (error) {
+      const msg = error.message || 'Unable to load media.';
+      return res.status(msg.includes('not connected') || msg.includes('logged out') ? 503 : 400).json({
+        success: false,
+        error: msg
+      });
+    }
+  }
+
+  async getChatProfilePics(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+      const chatIds = Array.isArray(req.body?.chatIds) ? req.body.chatIds : [];
+      const pics = await instanceService.getChatProfilePics(req.params.id, chatIds);
+      return res.json({ success: true, data: pics });
+    } catch (error) {
+      return res.json({ success: true, data: {} });
+    }
+  }
+
+  async sendChatMessage(req, res) {
+    try {
+      if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {
+        return res.status(404).json({ success: false, error: 'WhatsApp instance not found.' });
+      }
+
+      const quotaCheck = await checkQuotaAvailable(req.user._id, 1);
+      if (!quotaCheck.allowed) {
+        return res.status(403).json({ success: false, error: quotaCheck.error });
+      }
+
+      const chatId = req.params.chatId || req.body.chatId;
+      const { message, caption, text, media, mediaUrl, filename, mimetype, image, data, file, recipientPhone, recipientName } = req.body || {};
+      const messageText = (caption || message || text || '').toString().trim();
+      const mediaInput = media || mediaUrl || image || file || (filename && (data || media) ? { filename, mimetype, data: data || media } : null);
+
+      if (!chatId || !String(chatId).trim()) {
+        return res.status(400).json({ success: false, error: 'Chat ID is required.' });
+      }
+      if (!messageText && !mediaInput) {
+        return res.status(400).json({ success: false, error: 'Message content or attachment is required.' });
+      }
+
+      const logRecipient = (recipientPhone && String(recipientPhone).replace(/\D/g, ''))
+        || (recipientName && !String(chatId).endsWith('@c.us') ? String(recipientName).trim() : '')
+        || String(chatId).replace(/@(c\.us|g\.us|lid)$/i, '');
+
+      try {
+        const result = await instanceService.sendChatMessage(req.params.id, chatId, messageText, mediaInput);
+        logService.addLog(req.user._id, req.params.id, {
+          recipient: logRecipient,
+          type: mediaInput ? 'media' : 'chat',
+          message: messageText || (mediaInput ? '[Media Attachment]' : ''),
+          status: 'sent'
+        });
+        await incrementMessagesUsed(req.user._id, 1);
+
+        return res.json({ success: true, message: 'Message sent successfully.', data: result });
+      } catch (sendErr) {
+        logService.addLog(req.user._id, req.params.id, {
+          recipient: logRecipient,
+          type: mediaInput ? 'media' : 'chat',
+          message: messageText || (mediaInput ? '[Media Attachment]' : ''),
+          status: 'failed',
+          error: sendErr.message
+        });
+        throw sendErr;
+      }
+    } catch (error) {
+      const msg = error.message || 'Message could not be sent.';
+      return res.status(msg.includes('not connected') || msg.includes('logged out') ? 503 : 400).json({
+        success: false,
+        error: msg
+      });
+    }
+  }
+
   async sendBulk(req, res) {
     try {
       if (!instanceService.userOwnsInstance(req.user._id, req.params.id)) {

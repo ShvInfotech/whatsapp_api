@@ -1,5 +1,126 @@
 [
   {
+    "id": "log_905a38fe73db",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "chat",
+    "preview": "hello",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T09:38:35.154Z"
+  },
+  {
+    "id": "log_890b24f09ae8",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "179100253700118",
+    "type": "chat",
+    "preview": "hello",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T09:35:28.997Z"
+  },
+  {
+    "id": "log_d0b7615ce5fc",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "119236999528589",
+    "type": "chat",
+    "preview": "hii",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T09:09:15.121Z"
+  },
+  {
+    "id": "log_0ad91c0eb5b6",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "179100253700118",
+    "type": "chat",
+    "preview": "hii",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T09:08:15.359Z"
+  },
+  {
+    "id": "log_fe52b8b4bae7",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T09:07:26.289Z"
+  },
+  {
+    "id": "log_742af01a9379",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "179100253700118",
+    "type": "media",
+    "preview": "hello",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T08:42:07.043Z"
+  },
+  {
+    "id": "log_584af30023af",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "179100253700118",
+    "type": "media",
+    "preview": "[Media Attachment]",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T06:38:49.146Z"
+  },
+  {
+    "id": "log_1f5447563c85",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "179100253700118",
+    "type": "chat",
+    "preview": "hii",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T06:38:36.642Z"
+  },
+  {
+    "id": "log_76b00b2c7990",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "174375722610891",
+    "type": "chat",
+    "preview": "loda jane",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T06:27:25.940Z"
+  },
+  {
+    "id": "log_1c6ce519460c",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "916354954061",
+    "type": "chat",
+    "preview": "h",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T06:23:48.899Z"
+  },
+  {
+    "id": "log_6f326d19b8d4",
+    "userId": "6ab11fb4efa3c9a73a9013a1",
+    "instanceId": "83B914FA29763",
+    "recipient": "919714920969",
+    "type": "single",
+    "preview": "Hello! 👋 Thank you for connecting with us. How can we assist you today?",
+    "status": "sent",
+    "error": null,
+    "timestamp": "2026-12-08T06:10:08.517Z"
+  },
+  {
     "id": "log_54562201a5b1",
     "userId": "6ab11fb4efa3c9a73a9013a1",
     "instanceId": "83B914FA29763",

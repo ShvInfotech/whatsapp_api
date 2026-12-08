@@ -630,6 +630,454 @@
       }
     }
   </style>
+  <style id="userChatsStyles">
+    .wa-chats-shell {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      height: calc(100vh - 150px);
+      min-height: 540px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.08);
+    }
+    .wa-chats-sidebar {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #e2e8f0;
+      background: #f8fafc;
+      min-height: 0;
+    }
+    .wa-chats-sidebar-header {
+      padding: 14px 16px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .wa-chats-sidebar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wa-chats-sidebar-top h3 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .wa-chats-search {
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      font-size: 0.875rem;
+      color: #0f172a;
+      outline: none;
+    }
+    .wa-chats-search:focus {
+      border-color: #10b981;
+      background: #ffffff;
+    }
+    .wa-chats-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+    }
+    .wa-chat-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border: none;
+      background: transparent;
+      border-radius: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.15s ease;
+    }
+    .wa-chat-item:hover {
+      background: #eef2f7;
+    }
+    .wa-chat-item.active {
+      background: #ecfdf5;
+      box-shadow: inset 3px 0 0 #10b981;
+    }
+    .wa-chat-avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 0.95rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wa-chat-avatar.group {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+    }
+    .wa-chat-avatar img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      display: block;
+    }
+    .wa-vcard-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 10px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      border-radius: 10px;
+      min-width: 210px;
+      max-width: 280px;
+    }
+    .wa-vcard-photo {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #10b981;
+      color: #ffffff;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wa-vcard-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .wa-vcard-name {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wa-vcard-sub {
+      font-size: 0.78rem;
+      color: #475569;
+      word-break: break-all;
+    }
+    .wa-chat-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .wa-chat-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+    .wa-chat-name {
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wa-chat-time {
+      font-size: 0.72rem;
+      color: #64748b;
+      flex-shrink: 0;
+    }
+    .wa-chat-row-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .wa-chat-preview {
+      font-size: 0.8rem;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wa-chat-unread {
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: #10b981;
+      color: #ffffff;
+      font-size: 0.72rem;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wa-chat-main {
+      display: flex;
+      flex-direction: column;
+      background: #efeae2;
+      min-height: 0;
+      position: relative;
+    }
+    .wa-chat-header {
+      padding: 12px 18px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .wa-chat-header-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .wa-chat-header-text h4 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wa-chat-header-text span {
+      font-size: 0.78rem;
+      color: #64748b;
+    }
+    .wa-chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wa-msg-bubble {
+      max-width: 72%;
+      min-width: 72px;
+      padding: 7px 11px;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      line-height: 1.4;
+      word-wrap: break-word;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      position: relative;
+    }
+    .wa-msg-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .wa-msg-bubble.incoming {
+      align-self: flex-start;
+      background: #ffffff;
+      color: #0f172a;
+      border-top-left-radius: 4px;
+    }
+    .wa-msg-bubble.outgoing {
+      align-self: flex-end;
+      background: #d9fdd3;
+      color: #0f172a;
+      border-top-right-radius: 4px;
+    }
+    .wa-msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      margin-top: 4px;
+      font-size: 0.7rem;
+      color: #64748b;
+    }
+    .wa-msg-media-tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: #047857;
+      background: #ecfdf5;
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-bottom: 4px;
+    }
+    .wa-msg-image {
+      display: block;
+      width: 240px;
+      max-width: 100%;
+      min-height: 140px;
+      max-height: 300px;
+      height: auto;
+      border-radius: 8px;
+      margin-bottom: 6px;
+      cursor: pointer;
+      object-fit: cover;
+      background: #e2e8f0;
+    }
+    .wa-lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.88);
+      z-index: 9999;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 14px;
+      padding: 24px;
+    }
+    .wa-lightbox.open {
+      display: flex;
+    }
+    .wa-lightbox img {
+      max-width: 90vw;
+      max-height: 80vh;
+      border-radius: 10px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      object-fit: contain;
+      background: #0f172a;
+    }
+    .wa-lightbox-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .wa-msg-call-log {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 2px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: #334155;
+    }
+    .wa-msg-call-log.missed {
+      color: #dc2626;
+    }
+    .wa-msg-media-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 4px;
+    }
+    .wa-msg-media-btn:hover {
+      background: #e2e8f0;
+    }
+    .wa-msg-link {
+      color: #027eb5;
+      text-decoration: underline;
+      word-break: break-all;
+    }
+    .wa-msg-link:hover {
+      color: #0369a1;
+    }
+    .wa-date-divider {
+      align-self: center;
+      background: rgba(255, 255, 255, 0.92);
+      color: #475569;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 8px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+      margin: 6px 0;
+    }
+    .wa-msg-sender {
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: #059669;
+      margin-bottom: 2px;
+    }
+    .wa-msg-ticks {
+      font-size: 0.74rem;
+      color: #64748b;
+      margin-left: 2px;
+    }
+    .wa-msg-ticks.read {
+      color: #0ea5e9;
+    }
+    .wa-chat-composer {
+      padding: 10px 14px;
+      background: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wa-chat-attachment-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.82rem;
+      color: #065f46;
+    }
+    .wa-chat-composer-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .wa-chat-input {
+      flex: 1;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      font-size: 0.92rem;
+      color: #0f172a;
+      outline: none;
+    }
+    .wa-chat-input:focus {
+      border-color: #10b981;
+    }
+    .wa-chat-empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 2rem;
+      color: #475569;
+      gap: 8px;
+    }
+    @media (max-width: 900px) {
+      .wa-chats-shell {
+        grid-template-columns: 1fr;
+        height: auto;
+      }
+      .wa-chats-sidebar {
+        max-height: 280px;
+        border-right: none;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .wa-chat-main {
+        min-height: 440px;
+      }
+    }
+  </style>
 </head>
 <body class="user-portal">
   <!-- ============================================== -->
@@ -1110,6 +1558,13 @@
             <span class="nav-item-badge" id="navDeviceBadge">Online</span>
           </button>
 
+          <button class="sidebar-nav-item" data-user-tab="chatsTab" type="button">
+            <span class="nav-item-icon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+            </span>
+            <span class="nav-item-text">Chats</span>
+          </button>
+
           <button class="sidebar-nav-item" data-user-tab="singleMessageTab" type="button">
             <span class="nav-item-icon">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1525,6 +1980,13 @@
               </div>
             </div>
           </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
+            </div>
+          </div>
         </section>
 
         <!-- TAB 3: BULK MESSENGER -->
@@ -1736,6 +2198,13 @@
               <div id="userBulkResult" class="result-box hidden"></div>
             </div>
           </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
+            </div>
+          </div>
         </section>
 
         <!-- ============================================== -->
@@ -1776,6 +2245,13 @@
             <div class="loading-state-card">
               <div class="custom-spinner"></div>
               <p>Loading your message templates...</p>
+            </div>
+          </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
             </div>
           </div>
         </section>
@@ -1861,6 +2337,13 @@
                   <tr class="empty-row"><td colspan="6">No delivery logs recorded yet. Send a message to see live logs.</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
             </div>
           </div>
         </section>
@@ -2078,6 +2561,13 @@
                 <button type="button" class="btn btn-secondary btn-xs" id="btnCopySnippet">Copy Code</button>
               </div>
               <pre class="code-snippet-pre"><code id="docSnippetCode"></code></pre>
+            </div>
+          </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
             </div>
           </div>
         </section>
@@ -2409,6 +2899,85 @@
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
+            </div>
+          </div>
+        </section>
+        <!-- ============================================== -->
+        <!-- TAB 9: WHATSAPP CHATS & CONVERSATIONS          -->
+        <!-- ============================================== -->
+        <section id="chatsTab" class="user-tab-panel">
+          <div class="wa-chats-shell">
+            <div class="wa-chats-sidebar">
+              <div class="wa-chats-sidebar-header">
+                <div class="wa-chats-sidebar-top">
+                  <h3>WhatsApp Chats</h3>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshChats" title="Refresh contacts & chats">
+                    Refresh
+                  </button>
+                </div>
+                <input type="text" id="waChatSearchInput" class="wa-chats-search" placeholder="Search contact or number..." />
+              </div>
+              <div class="wa-chats-list" id="waChatsList">
+                <div class="wa-chat-empty-state">
+                  <p>Click Refresh or open Chats after connecting WhatsApp.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="wa-chat-main">
+              <div class="wa-chat-header" id="waChatHeader" style="display:none;">
+                <div class="wa-chat-header-info">
+                  <div class="wa-chat-avatar" id="waActiveChatAvatar">U</div>
+                  <div class="wa-chat-header-text">
+                    <h4 id="waActiveChatName">Contact</h4>
+                    <span id="waActiveChatSub">WhatsApp Chat</span>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnHeaderLoadOlder">
+                    Load Older
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshChatHistory">
+                    Reload Messages
+                  </button>
+                </div>
+              </div>
+
+              <div class="wa-chat-messages" id="waChatMessages">
+                <div class="wa-chat-empty-state">
+                  <h4>Select a contact to view chat history</h4>
+                  <p>Choose any contact from the left list to read messages and reply directly.</p>
+                </div>
+              </div>
+
+              <form class="wa-chat-composer" id="waChatComposerForm" style="display:none;">
+                <div class="wa-chat-attachment-bar" id="waChatAttachmentBar" style="display:none;">
+                  <span id="waChatAttachmentName">attachment</span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnClearChatAttachment">Remove</button>
+                </div>
+                <div class="wa-chat-composer-row">
+                  <input type="file" id="waChatFileInput" accept="image/*,.pdf,.doc,.docx" style="display:none;" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnChatAttachFile" title="Attach image or document">
+                    Attach
+                  </button>
+                  <input type="text" id="waChatMessageInput" class="wa-chat-input" placeholder="Type a message..." autocomplete="off" />
+                  <button type="submit" class="btn btn-primary" id="btnSendChatMessage">Send</button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div class="wa-lightbox" id="waImageLightbox">
+            <img id="waLightboxImg" src="" alt="Preview" />
+            <div class="wa-lightbox-bar">
+              <a id="waLightboxDownload" href="#" download="whatsapp-image.jpg" class="btn btn-primary btn-sm">Download</a>
+              <button type="button" id="waLightboxClose" class="btn btn-secondary btn-sm">Close</button>
             </div>
           </div>
         </section>

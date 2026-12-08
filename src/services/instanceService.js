@@ -22,6 +22,8 @@ class InstanceService {
   constructor() {
     this.instances = new Map(); // instanceId -> InstanceState
     this.isInitialized = false;
+    this.profilePicCache = new Map(); // chatId -> { url, fetchedAt }
+    this.mediaCache = new Map(); // messageId -> { mimetype, data, filename, isThumbnail }
   }
 
   /**
@@ -1301,6 +1303,976 @@ class InstanceService {
       pushname: state.clientInfo ? state.clientInfo.pushname : null,
       lastConnectedAt: state.lastConnectedAt
     };
+  }
+
+  /**
+   * Ensure the target instance is connected and its WhatsApp socket is ready.
+   */
+  async getConnectedClientState(instanceId) {
+    let state = this.instances.get(instanceId);
+    if (!state) {
+      const record = this.readStore().find((r) => r.id === instanceId);
+      if (record && record.phone) {
+        try {
+          state = await this.startClient(record.id, record.name, record.accessToken, record.createdAt);
+        } catch (e) {
+          console.warn(`[InstanceService] [${instanceId}] Failed to auto-start client:`, e.message);
+        }
+      }
+    }
+
+    if (!state) {
+      throw new Error(`Instance '${instanceId}' is not active on this server.`);
+    }
+
+    if (state.status !== 'CONNECTED' || !state.client) {
+      const record = this.readStore().find((r) => r.id === instanceId);
+      if (record && record.phone && (state.status === 'DISCONNECTED' || !state.client) && !state.initPromise) {
+        try {
+          const restored = await this.startClient(record.id, record.name, record.accessToken, record.createdAt);
+          if (restored && restored.status === 'CONNECTED' && restored.client) {
+            state = restored;
+          }
+        } catch (restErr) {
+          console.warn(`[InstanceService] [${instanceId}] Auto-reconnect attempt failed:`, restErr.message);
+        }
+      }
+    }
+
+    if (state.sessionRestartPromise) {
+      await state.sessionRestartPromise.catch(() => {});
+      state = this.instances.get(instanceId) || state;
+    }
+
+    if (state.status !== 'CONNECTED' || !state.client) {
+      throw new Error(`WhatsApp instance '${state.name || instanceId}' is not connected. Current status: ${state.status}`);
+    }
+
+    const socketCheck = await ensureClientSocketReady(state.client, { logPrefix: `[InstanceService][${instanceId}]` });
+    if (socketCheck.loggedOut) {
+      this.markInstanceLoggedOut(instanceId, `Chat check socket=${socketCheck.state}`);
+      throw new Error(`WhatsApp instance '${state.name || instanceId}' was logged out from phone. Please scan QR code again.`);
+    }
+    if (!socketCheck.ok && socketCheck.needsRestart) {
+      const restarted = await this.restartInstancePreservingSession(instanceId);
+      state = this.instances.get(instanceId) || state;
+      if (!restarted || state.status !== 'CONNECTED' || !state.client) {
+        throw new Error(`WhatsApp instance '${state.name || instanceId}' could not auto-recover (socket=${socketCheck.state}).`);
+      }
+    }
+
+    return state;
+  }
+
+  /**
+   * Fetch recent WhatsApp chats & contacts for a connected instance.
+   */
+  async getChats(instanceId, limit = 5000) {
+    const state = await this.getConnectedClientState(instanceId);
+    const chatMap = new Map();
+
+    // 1. Fetch active WhatsApp chats
+    let rawChats = [];
+    try {
+      rawChats = await executeWithFrameRetry(
+        () => withTimeout(state.client.getChats(), 30000, 'WhatsApp getChats'),
+        state.client,
+        { maxRetries: 2, initialDelay: 800, logPrefix: `[InstanceService][${instanceId}]` }
+      );
+    } catch (chatErr) {
+      console.warn(`[InstanceService] [${instanceId}] getChats warning:`, chatErr.message);
+    }
+
+    for (const c of (Array.isArray(rawChats) ? rawChats : [])) {
+      const id = c && c.id && c.id._serialized;
+      if (!id || id === 'status@broadcast' || id.endsWith('@newsletter')) continue;
+      const isLid = id.endsWith('@lid');
+      const lm = c.lastMessage;
+      const ts = c.timestamp || (lm && lm.timestamp) || 0;
+      chatMap.set(id, {
+        id,
+        name: c.name || (!isLid && c.id.user) || 'WhatsApp Contact',
+        phone: (c.isGroup || isLid) ? null : (c.id.user || null),
+        isGroup: Boolean(c.isGroup),
+        unreadCount: Number(c.unreadCount || 0),
+        timestamp: Number(ts || 0),
+        lastMessage: lm
+          ? {
+              body: (lm.body && /^(\/9j\/|iVBORw|UklGR|R0lGOD)/.test(lm.body))
+                ? ((lm._data && lm._data.caption) || '📷 Photo')
+                : (lm.type === 'call_log'
+                    ? '📞 Call'
+                    : ((lm.type === 'vcard' || (lm.body && lm.body.startsWith('BEGIN:VCARD')))
+                        ? `👤 Contact${(lm.body && lm.body.match(/^FN:(.+)$/m)) ? `: ${lm.body.match(/^FN:(.+)$/m)[1].trim()}` : ''}`
+                        : (lm.body || (lm.hasMedia ? `[${lm.type || 'Media'}]` : '')))),
+              fromMe: Boolean(lm.fromMe),
+              timestamp: Number(lm.timestamp || 0),
+              type: lm.type || 'chat'
+            }
+          : null
+      });
+    }
+
+    // 2. Also fetch saved WhatsApp contacts (isMyContact) so saved phone contacts appear
+    let rawContacts = [];
+    try {
+      rawContacts = await executeWithFrameRetry(
+        () => withTimeout(state.client.getContacts(), 30000, 'WhatsApp getContacts'),
+        state.client,
+        { maxRetries: 2, initialDelay: 800, logPrefix: `[InstanceService][${instanceId}]` }
+      );
+    } catch (contactErr) {
+      console.warn(`[InstanceService] [${instanceId}] getContacts warning:`, contactErr.message);
+    }
+
+    for (const contact of (Array.isArray(rawContacts) ? rawContacts : [])) {
+      const id = contact && contact.id && contact.id._serialized;
+      if (!id || id === 'status@broadcast' || id.endsWith('@newsletter') || contact.isMe || contact.isGroup) continue;
+      if (!contact.isMyContact) continue;
+      const isLid = id.endsWith('@lid');
+      // Never trust contact.number for @lid contacts because whatsapp-web.js sets contact.number = id.user (the 15-digit LID)
+      const realPhone = !isLid ? (contact.number || contact.id.user || null) : null;
+      const displayName = contact.name || contact.pushname || contact.verifiedName || realPhone;
+      if (!displayName) continue;
+
+      if (!chatMap.has(id)) {
+        chatMap.set(id, {
+          id,
+          name: displayName,
+          phone: realPhone,
+          isGroup: false,
+          unreadCount: 0,
+          timestamp: 0,
+          lastMessage: null
+        });
+      } else {
+        const existing = chatMap.get(id);
+        if ((!existing.name || existing.name === existing.phone || existing.name === 'WhatsApp Contact') && displayName) {
+          existing.name = displayName;
+        }
+        if (!existing.phone && realPhone) {
+          existing.phone = realPhone;
+        }
+      }
+    }
+
+    console.log(`[InstanceService] [${instanceId}] Loaded ${Array.isArray(rawChats) ? rawChats.length : 0} chat(s), ${Array.isArray(rawContacts) ? rawContacts.length : 0} contact(s) -> ${chatMap.size} total.`);
+
+    // 3. Resilient direct Store fallback if WWebJS.getChats failed or returned 0
+    if ((!Array.isArray(rawChats) || rawChats.length === 0) && state.client && state.client.pupPage) {
+      try {
+        const directItems = await executeWithFrameRetry(
+          () => withTimeout(
+            state.client.pupPage.evaluate(() => {
+              const results = [];
+              const seen = new Set();
+              let collections = null;
+              try {
+                collections = typeof window.require === 'function' ? window.require('WAWebCollections') : null;
+              } catch (_) {}
+              const store = window.Store || collections || {};
+              const chatCol = (collections && collections.Chat) || store.Chat;
+              const contactCol = (collections && collections.Contact) || store.Contact;
+
+              const rawChatModels = (chatCol && typeof chatCol.getModelsArray === 'function')
+                ? chatCol.getModelsArray()
+                : [];
+
+              for (const ch of rawChatModels) {
+                try {
+                  const id = ch && ch.id && (ch.id._serialized || (typeof ch.id === 'string' ? ch.id : null));
+                  if (!id || id === 'status@broadcast' || id.endsWith('@newsletter') || seen.has(id)) continue;
+                  // Skip deleted / hidden chats that WhatsApp Web does not show in the chat list
+                  if (ch.shouldAppearInList === false || ch.isHidden === true) continue;
+
+                  const msgs = ch.msgs && typeof ch.msgs.getModelsArray === 'function' ? ch.msgs.getModelsArray() : [];
+                  const stubTypes = new Set(['e2e_notification', 'notification_template', 'gp2', 'ciphertext']);
+                  const realMsgs = msgs.filter((m) => m && !stubTypes.has(m.type));
+                  if (realMsgs.length === 0 && (!ch.t || msgs.length > 0)) continue;
+
+                  seen.add(id);
+                  const isGroup = Boolean(ch.isGroup || id.endsWith('@g.us'));
+                  const isLid = id.endsWith('@lid');
+                  const user = (ch.id && ch.id.user) || id.split('@')[0] || '';
+                  const contactObj = ch.contact || null;
+                  const realPhone = isGroup ? null : ((contactObj && contactObj.phoneNumber && contactObj.phoneNumber.user) || (!isLid ? user : null));
+                  const name =
+                    ch.formattedTitle ||
+                    ch.name ||
+                    (contactObj && (contactObj.name || contactObj.pushname || contactObj.verifiedName)) ||
+                    realPhone ||
+                    'WhatsApp Contact';
+
+                  let lastMsg = null;
+                  try {
+                    const last = realMsgs.length ? realMsgs[realMsgs.length - 1] : (ch.lastReceivedKey || null);
+                    if (last && !stubTypes.has(last.type) && (last.body !== undefined || last.type)) {
+                      const rawLmBody = typeof last.body === 'string' ? last.body : '';
+                      const isLmB64 = /^(\/9j\/|iVBORw|UklGR|R0lGOD)/.test(rawLmBody);
+                      const vcardFnMatch = rawLmBody.startsWith('BEGIN:VCARD') ? rawLmBody.match(/^FN:(.+)$/m) : null;
+                      const lmPreview = isLmB64
+                        ? (last.caption || '📷 Photo')
+                        : (last.type === 'call_log'
+                            ? '📞 Call'
+                            : (last.type === 'vcard' || rawLmBody.startsWith('BEGIN:VCARD')
+                                ? `👤 Contact${vcardFnMatch ? `: ${vcardFnMatch[1].trim()}` : ''}`
+                                : (rawLmBody || (last.type && last.type !== 'chat' ? `[${last.type}]` : ''))));
+                      lastMsg = {
+                        body: lmPreview,
+                        fromMe: Boolean(last.fromMe || (last.id && last.id.fromMe)),
+                        timestamp: Number(last.t || last.timestamp || 0),
+                        type: last.type || 'chat'
+                      };
+                    }
+                  } catch (_) {}
+
+                  const ts = Number((lastMsg && lastMsg.timestamp) || ch.t || ch.timestamp || 0);
+                  results.push({
+                    id,
+                    name,
+                    phone: realPhone,
+                    isGroup,
+                    unreadCount: Number(ch.unreadCount || 0),
+                    timestamp: ts,
+                    lastMessage: lastMsg
+                  });
+                } catch (_) {}
+              }
+
+              const rawContactModels = (contactCol && typeof contactCol.getModelsArray === 'function')
+                ? contactCol.getModelsArray()
+                : [];
+
+              for (const ct of rawContactModels) {
+                try {
+                  const id = ct && ct.id && (ct.id._serialized || (typeof ct.id === 'string' ? ct.id : null));
+                  if (!id || id === 'status@broadcast' || id.endsWith('@newsletter') || id.endsWith('@g.us') || ct.isMe || seen.has(id)) continue;
+                  if (!ct.isMyContact) continue;
+                  seen.add(id);
+                  const isLid = id.endsWith('@lid');
+                  const user = (ct.phoneNumber && ct.phoneNumber.user) || (!isLid ? ((ct.id && ct.id.user) || ct.userid || id.split('@')[0]) : null) || null;
+                  const name = ct.name || ct.pushname || ct.verifiedName || ct.shortName || user;
+                  if (!name) continue;
+                  results.push({
+                    id,
+                    name,
+                    phone: user,
+                    isGroup: false,
+                    unreadCount: 0,
+                    timestamp: 0,
+                    lastMessage: null
+                  });
+                } catch (_) {}
+              }
+
+              return results;
+            }),
+            25000,
+            'WhatsApp direct Store chats'
+          ),
+          state.client,
+          { maxRetries: 2, initialDelay: 600, logPrefix: `[InstanceService][${instanceId}]` }
+        );
+
+        for (const item of (Array.isArray(directItems) ? directItems : [])) {
+          if (!item || !item.id) continue;
+          if (!chatMap.has(item.id)) {
+            chatMap.set(item.id, item);
+          } else {
+            const existing = chatMap.get(item.id);
+            if (item.timestamp > (existing.timestamp || 0)) {
+              existing.timestamp = item.timestamp;
+            }
+            if (item.lastMessage && !existing.lastMessage) {
+              existing.lastMessage = item.lastMessage;
+            }
+            if (item.unreadCount > (existing.unreadCount || 0)) {
+              existing.unreadCount = item.unreadCount;
+            }
+            if ((!existing.name || existing.name === existing.phone || existing.name === 'WhatsApp Contact') && item.name) {
+              existing.name = item.name;
+            }
+            if (!existing.phone && item.phone) {
+              existing.phone = item.phone;
+            }
+          }
+        }
+        console.log(`[InstanceService] [${instanceId}] Direct Store fallback loaded ${chatMap.size} total chats/contacts.`);
+      } catch (fallbackErr) {
+        console.warn(`[InstanceService] [${instanceId}] Direct Store fallback warning:`, fallbackErr.message);
+      }
+    }
+
+    // 4. Resolve real phone numbers for any @lid entries via WAWebApiContact.getPhoneNumber
+    const lidIds = Array.from(chatMap.keys()).filter((id) => id.endsWith('@lid'));
+    if (lidIds.length > 0 && state.client && state.client.pupPage) {
+      try {
+        const lidToPhone = await state.client.pupPage.evaluate((ids) => {
+          const map = {};
+          let widFactory = null;
+          let contactApi = null;
+          try { widFactory = window.require('WAWebWidFactory'); } catch (_) {}
+          try { contactApi = window.require('WAWebApiContact'); } catch (_) {}
+          if (!widFactory || !widFactory.createWid || !contactApi || !contactApi.getPhoneNumber) return map;
+
+          for (const lidStr of ids) {
+            try {
+              const wid = widFactory.createWid(lidStr);
+              const pnWid = contactApi.getPhoneNumber(wid);
+              const pnUser = pnWid && (pnWid.user || (typeof pnWid._serialized === 'string' ? pnWid._serialized.split('@')[0] : null));
+              if (pnUser && /^\d{7,15}$/.test(String(pnUser))) {
+                map[lidStr] = String(pnUser);
+              }
+            } catch (_) {}
+          }
+          return map;
+        }, lidIds);
+
+        for (const [lidId, realPhone] of Object.entries(lidToPhone || {})) {
+          const entry = chatMap.get(lidId);
+          if (entry && realPhone) {
+            entry.phone = realPhone;
+          }
+        }
+      } catch (lidResolveErr) {
+        console.warn(`[InstanceService] [${instanceId}] LID phone resolve warning:`, lidResolveErr.message);
+      }
+    }
+
+    // Deduplicate when both @c.us and @lid exist for the same real phone number
+    const deduped = new Map();
+    for (const item of chatMap.values()) {
+      const key = (!item.isGroup && item.phone) ? `pn:${item.phone}` : `id:${item.id}`;
+      if (!deduped.has(key)) {
+        deduped.set(key, item);
+      } else {
+        const prev = deduped.get(key);
+        // Prefer the entry with newer timestamp / lastMessage, or @c.us over @lid
+        const itemBetter =
+          item.timestamp > prev.timestamp ||
+          (item.timestamp === prev.timestamp && !item.id.endsWith('@lid') && prev.id.endsWith('@lid'));
+        if (itemBetter) {
+          if ((!item.name || item.name === item.phone || item.name === 'WhatsApp Contact') && prev.name) {
+            item.name = prev.name;
+          }
+          deduped.set(key, item);
+        } else {
+          if ((!prev.name || prev.name === prev.phone || prev.name === 'WhatsApp Contact') && item.name) {
+            prev.name = item.name;
+          }
+        }
+      }
+    }
+
+    const sorted = Array.from(deduped.values()).sort((a, b) => {
+      if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+    return sorted.slice(0, Math.max(1, Math.min(10000, Number(limit) || 5000)));
+  }
+
+  /**
+   * Fetch message history for a specific WhatsApp chatId.
+   */
+  async getChatMessages(instanceId, chatId, limit = 1000) {
+    if (!chatId || !String(chatId).trim()) {
+      throw new Error('Chat ID is required.');
+    }
+    const cleanChatId = String(chatId).trim();
+    const state = await this.getConnectedClientState(instanceId);
+    const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 1000));
+
+    let chatMeta = {
+      id: cleanChatId,
+      name: cleanChatId.split('@')[0] || cleanChatId,
+      phone: cleanChatId.endsWith('@c.us') ? cleanChatId.replace(/@c\.us$/, '') : null,
+      isGroup: cleanChatId.endsWith('@g.us')
+    };
+    let formatted = [];
+
+    // 1. Primary: whatsapp-web.js getChatById + fetchMessages
+    try {
+      const chat = await executeWithFrameRetry(
+        () => withTimeout(state.client.getChatById(cleanChatId), 20000, 'WhatsApp getChatById'),
+        state.client,
+        { maxRetries: 1, initialDelay: 500, logPrefix: `[InstanceService][${instanceId}]` }
+      );
+
+      if (chat) {
+        chatMeta = {
+          id: chat.id ? chat.id._serialized : cleanChatId,
+          name: chat.name || (chat.id && chat.id.user) || cleanChatId,
+          phone: (chat.isGroup || cleanChatId.endsWith('@lid')) ? null : ((chat.id && chat.id.user) || null),
+          isGroup: Boolean(chat.isGroup)
+        };
+
+        const messages = await executeWithFrameRetry(
+          () => withTimeout(chat.fetchMessages({ limit: safeLimit }), 25000, 'WhatsApp fetchMessages'),
+          state.client,
+          { maxRetries: 1, initialDelay: 500, logPrefix: `[InstanceService][${instanceId}]` }
+        );
+
+        formatted = (Array.isArray(messages) ? messages : []).map((m) => {
+          const type = m.type || 'chat';
+          const rawBody = typeof m.body === 'string' ? m.body : '';
+          const isB64Thumb = /^(\/9j\/|iVBORw|UklGR|R0lGOD)/.test(rawBody);
+          let body = isB64Thumb ? '' : rawBody;
+          const caption = (m._data && typeof m._data.caption === 'string' ? m._data.caption : '') || '';
+          if (!body && caption) body = caption;
+
+          let thumbnail = null;
+          if (isB64Thumb) {
+            const mime = rawBody.startsWith('iVBORw') ? 'image/png' : (rawBody.startsWith('UklGR') ? 'image/webp' : 'image/jpeg');
+            thumbnail = `data:${mime};base64,${rawBody}`;
+          }
+
+          if (type === 'call_log') {
+            const sub = String((m._data && m._data.subtype) || '').toLowerCase();
+            const isVideo = Boolean((m._data && m._data.isVideo) || sub.includes('video'));
+            const kind = isVideo ? 'Video call' : 'Voice call';
+            const dur = Number((m._data && m._data.duration) || 0);
+            if (sub.includes('miss')) body = `Missed ${kind.toLowerCase()}`;
+            else if (dur > 0) {
+              const mins = Math.floor(dur / 60);
+              const secs = dur % 60;
+              body = `${m.fromMe ? 'Outgoing' : 'Incoming'} ${kind.toLowerCase()} (${mins > 0 ? `${mins}m ` : ''}${secs}s)`;
+            } else {
+              body = `${m.fromMe ? 'Outgoing' : 'Incoming'} ${kind.toLowerCase()}`;
+            }
+          }
+
+          return {
+            id: (m.id && (m.id._serialized || m.id.id)) || '',
+            body,
+            thumbnail,
+            filename: (m._data && m._data.filename) || null,
+            fromMe: Boolean(m.fromMe),
+            timestamp: Number(m.timestamp || 0),
+            type,
+            hasMedia: Boolean(m.hasMedia),
+            ack: typeof m.ack === 'number' ? m.ack : 0,
+            author: m.author || null
+          };
+        });
+      }
+    } catch (primaryErr) {
+      console.warn(`[InstanceService] [${instanceId}] getChatMessages primary warning for ${cleanChatId}:`, primaryErr.message);
+    }
+
+    // 2. Resilient direct Store fallback if primary failed or returned 0 messages
+    if (formatted.length === 0 && state.client && state.client.pupPage) {
+      try {
+        const directResult = await executeWithFrameRetry(
+          () => withTimeout(
+            state.client.pupPage.evaluate(async (targetId, msgLimit) => {
+              let collections = null;
+              try { collections = typeof window.require === 'function' ? window.require('WAWebCollections') : null; } catch (_) {}
+              const store = window.Store || collections || {};
+              const chatCol = (collections && collections.Chat) || store.Chat;
+              if (!chatCol) return null;
+
+              let chat = typeof chatCol.get === 'function' ? chatCol.get(targetId) : null;
+              if (!chat && typeof chatCol.find === 'function') {
+                try { chat = await chatCol.find(targetId); } catch (_) {}
+              }
+              if (!chat) return null;
+
+              let rawMsgs = (chat.msgs && typeof chat.msgs.getModelsArray === 'function')
+                ? chat.msgs.getModelsArray()
+                : [];
+
+              // Load earlier messages in batches (supports both return-array and mutate-chat.msgs behaviors)
+              try {
+                const loadApi = typeof window.require === 'function' ? window.require('WAWebChatLoadMessages') : null;
+                for (let attempt = 0; attempt < 60 && rawMsgs.length < msgLimit; attempt++) {
+                  const prevCount = chat.msgs && typeof chat.msgs.getModelsArray === 'function' ? chat.msgs.getModelsArray().length : 0;
+                  let loadedMessages = null;
+                  if (loadApi && typeof loadApi.loadEarlierMsgs === 'function') {
+                    loadedMessages = await loadApi.loadEarlierMsgs({ chat }).catch(() => null);
+                    if ((!Array.isArray(loadedMessages) || loadedMessages.length === 0) && attempt === 0) {
+                      loadedMessages = await loadApi.loadEarlierMsgs(chat).catch(() => null);
+                    }
+                  } else if (typeof chat.loadEarlierMsgs === 'function') {
+                    loadedMessages = await chat.loadEarlierMsgs().catch(() => null);
+                  }
+                  const nextArr = chat.msgs && typeof chat.msgs.getModelsArray === 'function' ? chat.msgs.getModelsArray() : [];
+                  if (Array.isArray(loadedMessages) && loadedMessages.length > 0) {
+                    rawMsgs = [...loadedMessages, ...rawMsgs];
+                  } else if (nextArr.length > prevCount) {
+                    rawMsgs = nextArr;
+                  } else {
+                    break;
+                  }
+                }
+              } catch (_) {}
+
+              // Deduplicate and sort chronologically
+              const seenMsgIds = new Set();
+              const uniqueMsgs = [];
+              for (const m of rawMsgs) {
+                if (!m) continue;
+                const mid = (m.id && (m.id._serialized || m.id.id)) || null;
+                if (mid) {
+                  if (seenMsgIds.has(mid)) continue;
+                  seenMsgIds.add(mid);
+                }
+                uniqueMsgs.push(m);
+              }
+              uniqueMsgs.sort((a, b) => Number(a.t || a.timestamp || 0) - Number(b.t || b.timestamp || 0));
+
+              const out = [];
+              const sliceStart = Math.max(0, uniqueMsgs.length - msgLimit);
+              for (let i = sliceStart; i < uniqueMsgs.length; i++) {
+                const m = uniqueMsgs[i];
+                try {
+                  if (!m) continue;
+                  const type = m.type || 'chat';
+                  const hasMedia = Boolean(m.isMedia || m.mediaData || ['image', 'video', 'audio', 'ptt', 'document', 'sticker'].includes(type));
+                  const rawBody = typeof m.body === 'string' ? m.body : '';
+                  const isB64Thumb = /^(\/9j\/|iVBORw|UklGR|R0lGOD)/.test(rawBody);
+
+                  let body = '';
+                  if (rawBody && !isB64Thumb) {
+                    body = rawBody;
+                  } else if (typeof m.caption === 'string' && m.caption) {
+                    body = m.caption;
+                  }
+
+                  let thumbnail = null;
+                  if (isB64Thumb) {
+                    const mime = rawBody.startsWith('iVBORw') ? 'image/png' : (rawBody.startsWith('UklGR') ? 'image/webp' : 'image/jpeg');
+                    thumbnail = `data:${mime};base64,${rawBody}`;
+                  } else if (m.mediaData && typeof m.mediaData.preview === 'string' && m.mediaData.preview.length > 20) {
+                    thumbnail = m.mediaData.preview.startsWith('data:')
+                      ? m.mediaData.preview
+                      : `data:image/jpeg;base64,${m.mediaData.preview}`;
+                  }
+
+                  if (type === 'call_log') {
+                    const sub = String(m.subtype || '').toLowerCase();
+                    const isVideo = Boolean(m.isVideo || sub.includes('video'));
+                    const kind = isVideo ? 'video call' : 'voice call';
+                    const fromMe = Boolean(m.fromMe || (m.id && m.id.fromMe));
+                    const dur = Number(m.duration || 0);
+                    if (sub.includes('miss') || sub.includes('silence')) {
+                      body = `Missed ${kind}`;
+                    } else if (dur > 0) {
+                      const mins = Math.floor(dur / 60);
+                      const secs = dur % 60;
+                      body = `${fromMe ? 'Outgoing' : 'Incoming'} ${kind} (${mins > 0 ? `${mins}m ` : ''}${secs}s)`;
+                    } else {
+                      body = `${fromMe ? 'Outgoing' : 'Incoming'} ${kind}`;
+                    }
+                  } else if (type === 'revoked') {
+                    body = 'This message was deleted';
+                  }
+
+                  if (!body && !hasMedia && !thumbnail && (type === 'e2e_notification' || type === 'notification_template' || type === 'gp2' || type === 'ciphertext')) {
+                    continue;
+                  }
+
+                  out.push({
+                    id: (m.id && (m.id._serialized || m.id.id)) || `msg_${i}`,
+                    body,
+                    thumbnail,
+                    filename: m.filename || null,
+                    fromMe: Boolean(m.fromMe || (m.id && m.id.fromMe)),
+                    timestamp: Number(m.t || m.timestamp || 0),
+                    type,
+                    hasMedia,
+                    ack: typeof m.ack === 'number' ? m.ack : 0,
+                    author: m.author ? (m.author._serialized || String(m.author)) : null
+                  });
+                } catch (_) {}
+              }
+
+              const contactObj = chat.contact || null;
+              return {
+                chat: {
+                  id: (chat.id && chat.id._serialized) || targetId,
+                  name: chat.formattedTitle || chat.name || (contactObj && (contactObj.name || contactObj.pushname)) || targetId.split('@')[0],
+                  isGroup: Boolean(chat.isGroup || targetId.endsWith('@g.us'))
+                },
+                messages: out
+              };
+            }, cleanChatId, safeLimit),
+            safeLimit > 250 ? 90000 : 30000,
+            'WhatsApp direct Store messages'
+          ),
+          state.client,
+          { maxRetries: 1, initialDelay: 500, logPrefix: `[InstanceService][${instanceId}]` }
+        );
+
+        if (directResult && Array.isArray(directResult.messages)) {
+          formatted = directResult.messages;
+          if (directResult.chat) {
+            chatMeta = { ...chatMeta, ...directResult.chat };
+          }
+        }
+      } catch (fallbackErr) {
+        console.warn(`[InstanceService] [${instanceId}] getChatMessages fallback warning:`, fallbackErr.message);
+      }
+    }
+
+    return {
+      chat: chatMeta,
+      messages: formatted
+    };
+  }
+
+  /**
+   * Send a text or media message directly to an existing WhatsApp chatId (@c.us, @g.us, @lid).
+   */
+  async sendChatMessage(instanceId, chatId, message, mediaOptions = null) {
+    if (!chatId || !String(chatId).trim()) {
+      throw new Error('Chat ID is required.');
+    }
+    const cleanChatId = String(chatId).trim();
+    const hasMedia = !!mediaOptions;
+    const msgText = message !== undefined && message !== null ? message.toString().trim() : '';
+
+    if (!msgText && !hasMedia) {
+      throw new Error('Message content or attachment is required.');
+    }
+
+    // For standard 1:1 @c.us chats, reuse the battle-tested sendMessage pipeline
+    if (cleanChatId.endsWith('@c.us')) {
+      const phone = cleanChatId.replace(/@c\.us$/, '');
+      return this.sendMessage(instanceId, phone, msgText, mediaOptions);
+    }
+
+    const state = await this.getConnectedClientState(instanceId);
+    let media = null;
+    if (hasMedia) {
+      media = await buildMessageMedia(mediaOptions);
+      if (!media) {
+        throw new Error('Could not parse media attachment.');
+      }
+    }
+
+    const sendOpts = { sendSeen: false };
+    let sentMsg;
+    if (media) {
+      if (msgText) sendOpts.caption = msgText;
+      sentMsg = await executeWithFrameRetry(
+        () => withTimeout(state.client.sendMessage(cleanChatId, media, sendOpts), 45000, 'WhatsApp sendChatMedia'),
+        state.client,
+        { maxRetries: 2, initialDelay: 800, logPrefix: `[InstanceService][${instanceId}]` }
+      );
+    } else {
+      sentMsg = await executeWithFrameRetry(
+        () => withTimeout(state.client.sendMessage(cleanChatId, msgText, sendOpts), 45000, 'WhatsApp sendChatMessage'),
+        state.client,
+        { maxRetries: 2, initialDelay: 800, logPrefix: `[InstanceService][${instanceId}]` }
+      );
+    }
+
+    return {
+      messageId: sentMsg && sentMsg.id ? (sentMsg.id._serialized || sentMsg.id.id) : null,
+      to: cleanChatId,
+      from: state.clientInfo ? state.clientInfo.phone : null,
+      timestamp: sentMsg && sentMsg.timestamp ? sentMsg.timestamp : Math.floor(Date.now() / 1000)
+    };
+  }
+
+  /**
+   * Download full media (image/video/document/audio) for a specific message ID.
+   */
+  async getChatMessageMedia(instanceId, chatId, messageId) {
+    if (!chatId || !messageId) {
+      throw new Error('Chat ID and Message ID are required.');
+    }
+    const cacheKey = `${instanceId}:${messageId}`;
+    const cachedMedia = this.mediaCache.get(cacheKey);
+    if (cachedMedia && !cachedMedia.isThumbnail) {
+      return cachedMedia;
+    }
+
+    const state = await this.getConnectedClientState(instanceId);
+
+    // Try standard whatsapp-web.js getMessageById first
+    try {
+      if (typeof state.client.getMessageById === 'function') {
+        const msg = await withTimeout(state.client.getMessageById(messageId), 12000, 'WhatsApp getMessageById');
+        if (msg && msg.hasMedia) {
+          const media = await withTimeout(msg.downloadMedia(), 20000, 'WhatsApp downloadMedia');
+          if (media && media.data) {
+            const res = {
+              mimetype: media.mimetype || 'application/octet-stream',
+              data: media.data,
+              filename: media.filename || null,
+              isThumbnail: false
+            };
+            if (this.mediaCache.size > 200) this.mediaCache.clear();
+            this.mediaCache.set(cacheKey, res);
+            return res;
+          }
+        }
+      }
+    } catch (_) {}
+
+    // Fallback via Store.Msg / Chat.msgs + WAWebDownloadManager (exact WhatsApp Web download flow)
+    if (state.client && state.client.pupPage) {
+      const mediaRes = await withTimeout(
+        state.client.pupPage.evaluate(async (cId, mId) => {
+          let collections = null;
+          try { collections = typeof window.require === 'function' ? window.require('WAWebCollections') : null; } catch (_) {}
+          const store = window.Store || collections || {};
+          const msgCol = (collections && collections.Msg) || store.Msg;
+          const chatCol = (collections && collections.Chat) || store.Chat;
+
+          let msg = msgCol && typeof msgCol.get === 'function' ? msgCol.get(mId) : null;
+          if (!msg && chatCol && typeof chatCol.get === 'function') {
+            const chat = chatCol.get(cId);
+            const arr = chat && chat.msgs && typeof chat.msgs.getModelsArray === 'function' ? chat.msgs.getModelsArray() : [];
+            msg = arr.find((x) => x && x.id && (x.id._serialized === mId || x.id.id === mId));
+          }
+          if (!msg && msgCol && typeof msgCol.getMessagesById === 'function') {
+            try {
+              const found = await msgCol.getMessagesById([mId]);
+              msg = found && found.messages && found.messages[0];
+            } catch (_) {}
+          }
+          if (!msg) return null;
+
+          // Helper to race any WhatsApp Web promise so it never hangs the page evaluation
+          const raceMs = (promise, ms) => Promise.race([
+            promise,
+            new Promise((resolve) => setTimeout(() => resolve(null), ms))
+          ]);
+
+          const blobToBase64 = (blob) => new Promise((resolve) => {
+            try {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const res = String(reader.result || '');
+                const idx = res.indexOf(',');
+                resolve(idx !== -1 ? res.slice(idx + 1) : res);
+              };
+              reader.onerror = () => resolve(null);
+              reader.readAsDataURL(blob);
+            } catch (_) {
+              resolve(null);
+            }
+          });
+
+          // Attempt WhatsApp Web media resolution & decryption (fast 15s cap)
+          try {
+            // 0. Check if mediaBlob is already resolved in memory
+            const existingBlob = msg.mediaData && (msg.mediaData.mediaBlob || (msg.mediaData.filehash && msg.mediaData._blob));
+            if (existingBlob instanceof Blob) {
+              const b64 = await blobToBase64(existingBlob);
+              if (b64 && b64.length > 100) {
+                return {
+                  mimetype: msg.mimetype || existingBlob.type || 'image/jpeg',
+                  data: b64,
+                  filename: msg.filename || null,
+                  isThumbnail: false
+                };
+              }
+            }
+
+            if (msg.mediaData && msg.mediaData.mediaStage !== 'RESOLVED' && msg.mediaData.mediaStage !== 'REUPLOADING') {
+              if (typeof msg.downloadMedia === 'function') {
+                await raceMs(msg.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 }).catch(() => null), 10000);
+              }
+            }
+
+            const afterBlob = msg.mediaData && msg.mediaData.mediaBlob;
+            if (afterBlob instanceof Blob) {
+              const b64 = await blobToBase64(afterBlob);
+              if (b64 && b64.length > 100) {
+                return {
+                  mimetype: msg.mimetype || afterBlob.type || 'image/jpeg',
+                  data: b64,
+                  filename: msg.filename || null,
+                  isThumbnail: false
+                };
+              }
+            }
+
+            const directPath = msg.directPath || (msg.mediaObject && msg.mediaObject.directPath);
+            const mediaKey = msg.mediaKey || (msg.mediaObject && msg.mediaObject.mediaKey);
+            const encFilehash = msg.encFilehash || (msg.mediaObject && msg.mediaObject.encFilehash);
+            const filehash = msg.filehash || (msg.mediaObject && msg.mediaObject.filehash);
+            const mediaKeyTimestamp = msg.mediaKeyTimestamp || (msg.mediaObject && msg.mediaObject.mediaKeyTimestamp);
+
+            if (directPath && mediaKey) {
+              const dlModule = window.require('WAWebDownloadManager');
+              if (dlModule && dlModule.downloadManager && typeof dlModule.downloadManager.downloadAndMaybeDecrypt === 'function') {
+                const mockQpl = { addAnnotations() { return this; }, addPoint() { return this; } };
+                const decrypted = await raceMs(
+                  dlModule.downloadManager.downloadAndMaybeDecrypt({
+                    directPath,
+                    encFilehash,
+                    filehash,
+                    mediaKey,
+                    mediaKeyTimestamp,
+                    type: msg.type,
+                    signal: new AbortController().signal,
+                    downloadQpl: mockQpl
+                  }).catch(() => null),
+                  15000
+                );
+
+                if (decrypted) {
+                  let b64 = null;
+                  if (window.WWebJS && typeof window.WWebJS.arrayBufferToBase64Async === 'function') {
+                    b64 = await window.WWebJS.arrayBufferToBase64Async(decrypted);
+                  } else {
+                    const bytes = new Uint8Array(decrypted);
+                    let binary = '';
+                    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+                    b64 = window.btoa(binary);
+                  }
+
+                  if (b64 && b64.length > 100) {
+                    return {
+                      mimetype: msg.mimetype || 'image/jpeg',
+                      data: b64,
+                      filename: msg.filename || null,
+                      isThumbnail: false
+                    };
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+
+          // Final fallback: return embedded base64 thumbnail if available
+          if (typeof msg.body === 'string' && /^(\/9j\/|iVBORw|UklGR|R0lGOD)/.test(msg.body)) {
+            const mime = msg.body.startsWith('iVBORw') ? 'image/png' : (msg.body.startsWith('UklGR') ? 'image/webp' : 'image/jpeg');
+            return {
+              mimetype: mime,
+              data: msg.body,
+              filename: msg.filename || 'preview.jpg',
+              isThumbnail: true
+            };
+          }
+          if (msg.mediaData && typeof msg.mediaData.preview === 'string' && msg.mediaData.preview.length > 20) {
+            const cleanPreview = msg.mediaData.preview.replace(/^data:[^;]+;base64,/, '');
+            return {
+              mimetype: 'image/jpeg',
+              data: cleanPreview,
+              filename: msg.filename || 'preview.jpg'
+            };
+          }
+
+          return null;
+        }, chatId, messageId),
+        30000,
+        'WhatsApp Store downloadMedia'
+      );
+
+      if (mediaRes && mediaRes.data) {
+        const finalMedia = {
+          mimetype: mediaRes.mimetype || 'application/octet-stream',
+          data: mediaRes.data,
+          filename: mediaRes.filename || null,
+          isThumbnail: Boolean(mediaRes.isThumbnail)
+        };
+        if (!finalMedia.isThumbnail) {
+          if (this.mediaCache.size > 200) this.mediaCache.clear();
+          this.mediaCache.set(cacheKey, finalMedia);
+        }
+        return finalMedia;
+      }
+    }
+
+    throw new Error('Media is no longer available on WhatsApp Web.');
+  }
+
+  /**
+   * Batch fetch WhatsApp profile picture URLs for a list of chatIds.
+   */
+  async getChatProfilePics(instanceId, chatIds = []) {
+    if (!Array.isArray(chatIds) || chatIds.length === 0) return {};
+    const state = await this.getConnectedClientState(instanceId);
+    const now = Date.now();
+    const TTL_MS = 15 * 60 * 1000;
+    const result = {};
+    const toFetch = [];
+
+    for (const rawId of chatIds.slice(0, 30)) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      const cacheKey = `${instanceId}:${id}`;
+      const cached = this.profilePicCache.get(cacheKey);
+      if (cached && (now - cached.fetchedAt) < TTL_MS) {
+        if (cached.url) result[id] = cached.url;
+      } else {
+        toFetch.push(id);
+      }
+    }
+
+    if (toFetch.length > 0 && state.client && state.client.pupPage) {
+      try {
+        const fetched = await withTimeout(
+          state.client.pupPage.evaluate(async (ids) => {
+            const out = {};
+            let collections = null;
+            try { collections = typeof window.require === 'function' ? window.require('WAWebCollections') : null; } catch (_) {}
+            const picCol = collections && collections.ProfilePicThumb;
+            const chatCol = collections && collections.Chat;
+            const contactCol = collections && collections.Contact;
+            const widFactory = typeof window.require === 'function' ? (() => { try { return window.require('WAWebWidFactory'); } catch (_) { return null; } })() : null;
+            const picBridge = typeof window.require === 'function' ? (() => { try { return window.require('WAWebContactProfilePicThumbBridge'); } catch (_) { return null; } })() : null;
+
+            const fetchOne = async (id) => {
+              try {
+                let thumb = picCol && typeof picCol.get === 'function' ? picCol.get(id) : null;
+                let url = (thumb && (thumb.eurl || thumb.img || thumb.imgFull)) || null;
+
+                const chatObj = chatCol && typeof chatCol.get === 'function' ? chatCol.get(id) : null;
+                const contactObj = (chatObj && chatObj.contact) || (contactCol && typeof contactCol.get === 'function' ? contactCol.get(id) : null);
+                if (!url && contactObj && contactObj.profilePicThumbObj) {
+                  url = contactObj.profilePicThumbObj.eurl || contactObj.profilePicThumbObj.img || contactObj.profilePicThumbObj.imgFull || null;
+                }
+
+                if (!url && picBridge && typeof picBridge.requestProfilePicFromServer === 'function') {
+                  let target = chatObj || null;
+                  if (!target && window.WWebJS && typeof window.WWebJS.getChat === 'function') {
+                    target = await window.WWebJS.getChat(id).catch(() => null);
+                  }
+                  if (!target && widFactory && typeof widFactory.createWid === 'function') {
+                    target = widFactory.createWid(id);
+                  }
+                  if (target) {
+                    const res = await Promise.race([
+                      picBridge.requestProfilePicFromServer(target).catch(() => null),
+                      new Promise((r) => setTimeout(() => r(null), 3500))
+                    ]);
+                    url = (res && (res.eurl || res.img || res.imgFull)) || null;
+                  }
+                }
+                out[id] = url || null;
+              } catch (_) {
+                out[id] = null;
+              }
+            };
+
+            // Run in parallel chunks of 10 so 20-30 DPs finish in ~2-3 seconds
+            for (let i = 0; i < ids.length; i += 10) {
+              await Promise.all(ids.slice(i, i + 10).map(fetchOne));
+            }
+            return out;
+          }, toFetch),
+          20000,
+          'WhatsApp profile pics'
+        );
+
+        for (const id of toFetch) {
+          const url = fetched && fetched[id] ? fetched[id] : null;
+          this.profilePicCache.set(`${instanceId}:${id}`, { url, fetchedAt: now });
+          if (url) result[id] = url;
+        }
+      } catch (err) {
+        console.warn(`[InstanceService] [${instanceId}] getChatProfilePics warning:`, err.message);
+      }
+    }
+
+    return result;
   }
 }
 

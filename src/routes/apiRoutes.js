@@ -57,6 +57,11 @@ router.post('/user/instances/:id/send-message', requireUser, (req, res) => userC
 router.post('/user/instances/:id/send-media', requireUser, (req, res) => userController.sendMedia(req, res));
 router.post('/user/instances/:id/send-bulk', requireUser, (req, res) => userController.sendBulk(req, res));
 router.post('/user/instances/:id/send-template', requireUser, (req, res) => userController.sendTemplateMessage(req, res));
+router.get('/user/instances/:id/chats', requireUser, (req, res) => userController.getChats(req, res));
+router.post('/user/instances/:id/chats/profile-pics', requireUser, (req, res) => userController.getChatProfilePics(req, res));
+router.get('/user/instances/:id/chats/:chatId/messages', requireUser, (req, res) => userController.getChatMessages(req, res));
+router.get('/user/instances/:id/chats/:chatId/messages/:messageId/media', requireUser, (req, res) => userController.getChatMessageMedia(req, res));
+router.post('/user/instances/:id/chats/:chatId/messages', requireUser, (req, res) => userController.sendChatMessage(req, res));
 
 // Message Templates
 router.get('/user/templates', requireUser, (req, res) => userController.getTemplates(req, res));
