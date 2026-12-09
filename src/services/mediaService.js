@@ -1,3 +1,4 @@
+const path = require('path');
 const { MessageMedia } = require('whatsapp-web.js');
 
 function detectMimeType(base64Str) {
@@ -8,19 +9,76 @@ function detectMimeType(base64Str) {
   if (sample.startsWith('R0lGOD')) return 'image/gif';
   if (sample.startsWith('UklGR')) return 'image/webp';
   if (sample.startsWith('JVBERi')) return 'application/pdf';
+  if (sample.startsWith('UEsDB')) return 'application/zip';
+  if (sample.startsWith('0M8R4KGx')) return 'application/msword';
   return null;
 }
 
+const MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/pdf': 'pdf',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'text/csv': 'csv',
+  'text/plain': 'txt',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+  'application/x-rar-compressed': 'rar',
+  'application/vnd.rar': 'rar',
+  'application/json': 'json',
+  'video/mp4': 'mp4',
+  'audio/mpeg': 'mp3',
+  'audio/ogg': 'ogg',
+  'application/octet-stream': 'bin'
+};
+
+const EXT_TO_MIME = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  csv: 'text/csv',
+  txt: 'text/plain',
+  zip: 'application/zip',
+  rar: 'application/x-rar-compressed',
+  json: 'application/json',
+  mp4: 'video/mp4',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg'
+};
+
 function getExtension(mime) {
-  switch (mime) {
-    case 'image/jpeg':
-    case 'image/jpg': return 'jpg';
-    case 'image/png': return 'png';
-    case 'image/webp': return 'webp';
-    case 'image/gif': return 'gif';
-    case 'application/pdf': return 'pdf';
-    default: return 'jpg';
-  }
+  if (!mime || typeof mime !== 'string') return 'jpg';
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  return MIME_TO_EXT[clean] || 'bin';
+}
+
+function getMimeFromFilename(filename) {
+  if (!filename || typeof filename !== 'string') return null;
+  const ext = path.extname(filename.trim()).replace(/^\./, '').toLowerCase();
+  return ext ? (EXT_TO_MIME[ext] || null) : null;
+}
+
+function sanitizeFilename(name) {
+  if (!name || typeof name !== 'string') return null;
+  const base = path.basename(name.trim());
+  return base || null;
 }
 
 /**
@@ -86,13 +144,21 @@ async function buildMessageMedia(input) {
       }
 
       const url = input.mediaUrl || input.url || input.imageUrl;
+      const safeFilename = sanitizeFilename(input.filename || input.name);
+      const explicitMime = input.mimetype || input.mime || getMimeFromFilename(safeFilename);
+
       if (url && typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
-        return await MessageMedia.fromUrl(url.trim(), { unsafeMime: true });
+        const mediaObj = await MessageMedia.fromUrl(url.trim(), { unsafeMime: true });
+        if (safeFilename) mediaObj.filename = safeFilename;
+        if (explicitMime && (!mediaObj.mimetype || mediaObj.mimetype === 'application/octet-stream')) {
+          mediaObj.mimetype = explicitMime;
+        }
+        return mediaObj;
       }
 
       let data = input.data || input.base64 || input.media || input.image || input.file;
-      let mime = input.mimetype || input.mime;
-      let filename = input.filename || input.name;
+      let mime = explicitMime;
+      let filename = safeFilename;
 
       if (Buffer.isBuffer(data)) {
         data = data.toString('base64');
@@ -109,7 +175,12 @@ async function buildMessageMedia(input) {
             mime = mime || (mimeMatch ? mimeMatch[1] : null);
           }
         } else if (/^https?:\/\//i.test(trimmed)) {
-          return await MessageMedia.fromUrl(trimmed, { unsafeMime: true });
+          const mediaObj = await MessageMedia.fromUrl(trimmed, { unsafeMime: true });
+          if (filename) mediaObj.filename = filename;
+          if (mime && (!mediaObj.mimetype || mediaObj.mimetype === 'application/octet-stream')) {
+            mediaObj.mimetype = mime;
+          }
+          return mediaObj;
         } else {
           data = trimmed.replace(/\s+/g, '');
         }

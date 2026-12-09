@@ -772,24 +772,42 @@ function processUploadedImageFile(file, callback) {
 
 function handleSingleFile(file) {
   if (!file) return;
-  if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
-    alert('Please select an image file (PNG, JPG, JPEG, WEBP).');
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+  const isDoc = /\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip|rar|json)$/i.test(file.name) ||
+    /^(application\/(pdf|msword|zip|x-zip-compressed|x-rar-compressed|json|vnd\.|octet-stream)|text\/(plain|csv))$/i.test(file.type || '');
+  if (!isImage && !isDoc) {
+    alert('Please select a supported image or document file (PNG, JPG, WEBP, PDF, DOC, DOCX, XLS, XLSX, CSV, TXT, ZIP).');
     return;
   }
   if (file.size > 15 * 1024 * 1024) {
-    alert('Image size exceeds 15MB limit. Please choose a smaller image.');
+    alert('File size exceeds 15MB limit. Please choose a smaller file.');
     return;
   }
   processUploadedImageFile(file, (processed) => {
     attachedSingleMedia = processed;
-    if (userSingleThumb) userSingleThumb.src = processed.data;
+    if (userSingleThumb) {
+      if (isImage) {
+        userSingleThumb.src = processed.data;
+        userSingleThumb.style.display = '';
+      } else {
+        userSingleThumb.removeAttribute('src');
+        userSingleThumb.style.display = 'none';
+      }
+    }
     if (userSingleAttachName) userSingleAttachName.textContent = processed.name;
     if (userSingleAttachSize) userSingleAttachSize.textContent = formatFileSize(processed.size);
     if (userSingleDropPrompt) userSingleDropPrompt.classList.add('hidden');
     if (userSingleAttachPreview) userSingleAttachPreview.classList.remove('hidden');
 
-    if (phoneWaImg) phoneWaImg.src = processed.data;
-    if (phoneWaImgWrap) phoneWaImgWrap.classList.remove('hidden');
+    if (phoneWaImg && phoneWaImgWrap) {
+      if (isImage) {
+        phoneWaImg.src = processed.data;
+        phoneWaImgWrap.classList.remove('hidden');
+      } else {
+        phoneWaImg.src = '';
+        phoneWaImgWrap.classList.add('hidden');
+      }
+    }
     updateSinglePreview();
   });
 }
@@ -1682,6 +1700,10 @@ function initApiDocsTab(instance) {
   const liveMediaUrl = `${origin}/api/send?number=91XXXXXXXXXX&type=text&message=Hello!+Your+Invoice+Attached&media_url=https://example.com/invoice.jpg&instance_id=${encodeURIComponent(instance.id)}&access_token=${encodeURIComponent(instance.accessToken)}`;
   if (docLiveMediaUrl) docLiveMediaUrl.textContent = liveMediaUrl;
 
+  const docLiveDocUrl = document.getElementById('docLiveDocUrl');
+  const liveDocUrl = `${origin}/api/send?number=91XXXXXXXXXX&type=text&message=Hello!+Your+Document+Attached&media_url=https://example.com/invoice.pdf&filename=invoice.pdf&instance_id=${encodeURIComponent(instance.id)}&access_token=${encodeURIComponent(instance.accessToken)}`;
+  if (docLiveDocUrl) docLiveDocUrl.textContent = liveDocUrl;
+
   renderSnippet(activeSnippetLang);
 }
 
@@ -1743,6 +1765,11 @@ document.getElementById('btnCopyLiveUrl')?.addEventListener('click', (e) => {
 document.getElementById('btnCopyLiveMediaUrl')?.addEventListener('click', (e) => {
   const code = document.getElementById('docLiveMediaUrl')?.textContent;
   if (code) copyText(code, e.target, '📋 Copy Image+Text URL');
+});
+
+document.getElementById('btnCopyLiveDocUrl')?.addEventListener('click', (e) => {
+  const code = document.getElementById('docLiveDocUrl')?.textContent;
+  if (code) copyText(code, e.target, '📋 Copy Document URL');
 });
 
 document.getElementById('btnCopySnippet')?.addEventListener('click', (e) => {

@@ -362,7 +362,10 @@ class UserController {
       const messageText = (caption || message || text || '').toString().trim();
 
       // Build media input: prefer data URL / object forms.
-      const mediaInput = media || mediaUrl || image || file || (filename && (data || media) ? { filename, mimetype, data: data || media } : null);
+      const rawMedia = media || mediaUrl || image || file || (filename && (data || media) ? { filename, mimetype, data: data || media } : null);
+      const mediaInput = (rawMedia && typeof rawMedia === 'string' && (filename || mimetype))
+        ? { media: rawMedia, filename, mimetype }
+        : rawMedia;
       const hasImage = !!mediaInput;
 
       console.log(`[UserController SendMessage] recipient: ${phoneNumber}, message length: ${messageText.length}, hasImage: ${hasImage}, caption: "${messageText.slice(0, 50)}${messageText.length > 50 ? '...' : ''}"`);
@@ -488,7 +491,10 @@ class UserController {
       const chatId = req.params.chatId || req.body.chatId;
       const { message, caption, text, media, mediaUrl, filename, mimetype, image, data, file, recipientPhone, recipientName } = req.body || {};
       const messageText = (caption || message || text || '').toString().trim();
-      const mediaInput = media || mediaUrl || image || file || (filename && (data || media) ? { filename, mimetype, data: data || media } : null);
+      const rawMedia = media || mediaUrl || image || file || (filename && (data || media) ? { filename, mimetype, data: data || media } : null);
+      const mediaInput = (rawMedia && typeof rawMedia === 'string' && (filename || mimetype))
+        ? { media: rawMedia, filename, mimetype }
+        : rawMedia;
 
       if (!chatId || !String(chatId).trim()) {
         return res.status(400).json({ success: false, error: 'Chat ID is required.' });

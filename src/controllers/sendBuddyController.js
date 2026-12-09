@@ -20,7 +20,12 @@ class SendBuddyController {
       const number = req.query.number || req.body.number || req.query.phone || req.body.phone;
       const type = req.query.type || req.body.type || 'text';
       const message = req.query.message || req.body.message || '';
-      const media = req.query.media || req.body.media || req.query.media_url || req.body.media_url || req.query.url || req.body.url || req.query.image || req.body.image;
+      const media = req.query.media || req.body.media || req.query.media_url || req.body.media_url || req.query.url || req.body.url || req.query.image || req.body.image || req.query.document || req.body.document || req.query.file || req.body.file;
+      const filename = req.query.filename || req.body.filename || req.body.fileName || null;
+      const mimetype = req.query.mimetype || req.body.mimetype || req.body.mimeType || null;
+      const mediaPayload = (media && typeof media === 'string' && (filename || mimetype))
+        ? { media, filename, mimetype }
+        : media;
       const instanceId = req.query.instance_id || req.body.instance_id || req.query.instanceId || req.body.instanceId;
       const accessToken = req.query.access_token || req.body.access_token || req.query.accessToken || req.body.accessToken;
 
@@ -77,7 +82,7 @@ class SendBuddyController {
 
       // 4. Dispatch message through instance
       try {
-        const result = await instanceService.sendMessage(instanceId, number, message, media);
+        const result = await instanceService.sendMessage(instanceId, number, message, mediaPayload);
 
         if (ownerId) {
           logService.addLog(ownerId, instanceId, {

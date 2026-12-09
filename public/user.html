@@ -1891,16 +1891,16 @@
                 <!-- Image Attachment -->
                 <div class="form-group mb-3">
                   <div class="label-row">
-                    <label>Attach Photo / Image (Optional)</label>
-                    <span class="label-tag">JPG, PNG, WEBP</span>
+                    <label>Attach Photo / Document (Optional)</label>
+                    <span class="label-tag">JPG, PNG, PDF, DOC, XLS</span>
                   </div>
                   <div id="userSingleDropzone" class="media-dropzone">
-                    <input type="file" id="userSingleImageFile" accept="image/png, image/jpeg, image/jpg, image/webp" class="hidden" />
+                    <input type="file" id="userSingleImageFile" accept="image/png, image/jpeg, image/jpg, image/webp, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .csv, .txt, .zip" class="hidden" />
                     <div class="dropzone-prompt" id="userSingleDropPrompt">
-                      <div class="dropzone-icon">📷</div>
+                      <div class="dropzone-icon">📎</div>
                       <div class="dropzone-text">
-                        <span class="dropzone-title">Click to attach photo / image</span>
-                        <span class="dropzone-sub">Max size: 5MB • Text message will be sent as photo caption</span>
+                        <span class="dropzone-title">Click to attach photo or document</span>
+                        <span class="dropzone-sub">Max size: 15MB • Images, PDF, DOC, XLS, CSV, TXT, ZIP</span>
                       </div>
                     </div>
                     <div id="userSingleAttachPreview" class="attach-preview-bar hidden">
@@ -2459,10 +2459,10 @@
                 <span class="badge-get-post">GET / POST</span>
                 <code class="endpoint-name">/api/send</code>
               </div>
-              <span class="tag-pill tag-instant">Image + Text (Caption) Supported</span>
+              <span class="tag-pill tag-instant">Image, Document (PDF/DOC/XLS) &amp; Text Supported</span>
             </div>
             <p class="text-secondary" style="font-size: 0.9rem; margin-top: 0.4rem;">
-              Send <strong>Text Messages</strong>, <strong>Image + Text (Photo with Caption)</strong>, or standalone Media from any software, ERP, or website.
+              Send <strong>Text Messages</strong>, <strong>Image + Text (Photo with Caption)</strong>, or <strong>Any Document (PDF, DOC, DOCX, XLS, XLSX, CSV, TXT, ZIP)</strong> from any software, ERP, or website.
             </p>
 
             <!-- Live URL 1: Image + Text (Caption) -->
@@ -2472,6 +2472,15 @@
                 <button type="button" class="btn btn-primary btn-xs" id="btnCopyLiveMediaUrl">📋 Copy Image+Text URL</button>
               </div>
               <pre class="live-url-code"><code id="docLiveMediaUrl">Generating your custom Image + Caption API link...</code></pre>
+            </div>
+
+            <!-- Live URL 2: Document + Text (PDF / DOC / XLS) -->
+            <div class="live-url-box mt-3" style="border-left: 4px solid #3b82f6;">
+              <div class="live-url-top">
+                <span class="live-url-badge" style="background: rgba(59, 130, 246, 0.14); color: #2563eb;">📄 Document (PDF / DOC / XLS) + Text URL</span>
+                <button type="button" class="btn btn-secondary btn-xs" id="btnCopyLiveDocUrl">📋 Copy Document URL</button>
+              </div>
+              <pre class="live-url-code"><code id="docLiveDocUrl">Generating your custom Document API link...</code></pre>
             </div>
 
             <!-- Live URL 2: Text Only -->
@@ -2511,7 +2520,19 @@
                     <td><code>media_url</code></td>
                     <td>string</td>
                     <td>Optional</td>
-                    <td>Public image URL or Base64 string. <em>When provided with <code>message</code>, WhatsApp delivers the photo with the text as caption!</em></td>
+                    <td>Public image/document URL or Base64 string (<code>media</code> / <code>file</code> / <code>document</code> also accepted). <em>When provided with <code>message</code>, WhatsApp delivers the photo or document with the text as caption!</em></td>
+                  </tr>
+                  <tr>
+                    <td><code>filename</code></td>
+                    <td>string</td>
+                    <td>Optional</td>
+                    <td>Recommended for documents (e.g. <code>invoice.pdf</code>, <code>report.docx</code>, <code>sheet.xlsx</code>) when sending Base64 or extension-less URLs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>mimetype</code></td>
+                    <td>string</td>
+                    <td>Optional</td>
+                    <td>Optional MIME type (e.g. <code>application/pdf</code>). Auto-detected from Base64 header or <code>filename</code> if omitted.</td>
                   </tr>
                   <tr>
                     <td><code>instance_id</code></td>
@@ -2529,15 +2550,28 @@
               </table>
             </div>
 
-            <!-- POST JSON Request Body Sample -->
+            <!-- POST JSON Request Body Sample (Image URL) -->
             <div class="code-mini-box mt-3">
-              <div class="code-mini-lbl">Or Call via POST Request Body (JSON):</div>
+              <div class="code-mini-lbl">Or Call via POST Request Body (JSON - Image URL):</div>
               <pre><code>{
   "instance_id": "<span class="tpl-replace-inst">YOUR_INSTANCE_ID</span>",
   "access_token": "<span class="tpl-replace-tok">YOUR_ACCESS_TOKEN</span>",
   "number": "919876543210",
   "message": "Dear Customer, your invoice is attached herewith.",
   "media_url": "https://example.com/invoice.jpg"
+}</code></pre>
+            </div>
+
+            <!-- POST JSON Request Body Sample (Document URL / Base64) -->
+            <div class="code-mini-box mt-3">
+              <div class="code-mini-lbl">Or Call via POST Request Body (JSON - Document URL or Base64 PDF/DOCX/XLSX):</div>
+              <pre><code>{
+  "instance_id": "<span class="tpl-replace-inst">YOUR_INSTANCE_ID</span>",
+  "access_token": "<span class="tpl-replace-tok">YOUR_ACCESS_TOKEN</span>",
+  "number": "919876543210",
+  "message": "Dear Customer, please find your attached PDF document.",
+  "media_url": "https://example.com/invoice.pdf",
+  "filename": "invoice.pdf"
 }</code></pre>
             </div>
           </div>

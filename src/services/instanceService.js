@@ -1163,20 +1163,23 @@ class InstanceService {
     // 4. Only Text: client.sendMessage(targetJid, msgText)
     let sent = null;
     if (hasMedia) {
+      const isDocumentMedia = media && media.mimetype && !media.mimetype.startsWith('image/') && !media.mimetype.startsWith('video/') && !media.mimetype.startsWith('audio/');
+      const mediaSendOpts = isDocumentMedia ? { sendMediaAsDocument: true } : {};
+
       if (captionText) {
         if (captionText.length <= 1024) {
-          console.log(`[InstanceService] [${instanceId}] Sending combined photo + caption (${captionText.length} chars) to ${targetJid}`);
-          sent = await sendToTarget(media, { caption: captionText });
+          console.log(`[InstanceService] [${instanceId}] Sending combined ${isDocumentMedia ? 'document' : 'photo'} + caption (${captionText.length} chars) to ${targetJid}`);
+          sent = await sendToTarget(media, { ...mediaSendOpts, caption: captionText });
         } else {
-          console.log(`[InstanceService] [${instanceId}] Caption exceeds 1024 chars (${captionText.length} chars). Fallback: sending image first, then text after 2s delay.`);
-          sent = await sendToTarget(media);
+          console.log(`[InstanceService] [${instanceId}] Caption exceeds 1024 chars (${captionText.length} chars). Fallback: sending media first, then text after 2s delay.`);
+          sent = await sendToTarget(media, mediaSendOpts);
           await new Promise((r) => setTimeout(r, 2000));
           const textSent = await sendToTarget(captionText);
           if (textSent) sent = textSent;
         }
       } else {
-        console.log(`[InstanceService] [${instanceId}] Sending photo only to ${targetJid}`);
-        sent = await sendToTarget(media);
+        console.log(`[InstanceService] [${instanceId}] Sending ${isDocumentMedia ? 'document' : 'photo'} only to ${targetJid}`);
+        sent = await sendToTarget(media, mediaSendOpts);
       }
     } else {
       console.log(`[InstanceService] [${instanceId}] Sending text message only (${msgText.length} chars) to ${targetJid}`);
